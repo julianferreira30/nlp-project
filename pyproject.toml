@@ -1,0 +1,38 @@
+[project]
+name = "rag-ley-21719"
+version = "0.1.0"
+description = "RAG local con recuperacion contrastiva de evidencia (CERA) sobre la Ley 21.719 de proteccion de datos personales de Chile"
+requires-python = ">=3.12"
+
+dependencies = [
+    # Retriever y fine-tuning
+    "torch>=2.4",
+    "transformers>=4.44",
+    "safetensors>=0.4",
+    # Datos y utilidades
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "tqdm>=4.66",
+    # Procesamiento linguistico (mascaras de racionales ponderadas por POS)
+    "spacy>=3.7",
+    # Ingesta del corpus legal
+    "requests>=2.32",
+    "beautifulsoup4>=4.12",
+    "lxml>=5.2",
+    "pypdf>=4.3",
+    # Generacion local
+    "ollama>=0.3",
+    # Metricas
+    "scikit-learn>=1.5",
+]
+
+[dependency-groups]
+dev = [
+    "ipykernel>=6.29",
+    "matplotlib>=3.9",
+    "pytest>=8.3",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
