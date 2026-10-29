@@ -36,12 +36,33 @@ no basta con acertar el artículo, hay que poder mostrar el inciso.
 |---|---|
 | Entorno (Python 3.12, torch + MPS) | listo |
 | Ingesta del corpus legal desde la BCN | listo |
-| Dataset de preguntas con evidencia anotada | pendiente |
+| Dataset de preguntas con evidencia anotada | listo |
+| Particiones sin fuga | listo |
+| Baseline de recuperación | listo |
 | Generación de tripletas | pendiente |
 | Máscaras de racionales ponderadas por POS | pendiente |
 | Fine-tuning triplet + KL | pendiente |
 | Evaluación (Recall@k, nDCG, faithfulness, juez LLM) | pendiente |
 | Capa generativa local | pendiente |
+
+## Baseline de recuperación
+
+`facebook/mcontriever-msmarco` sin ajustar, sobre la partición de prueba
+(199 preguntas, 333 trozos):
+
+| Pooling | Acierto@1 | Acierto@5 | Artículo@5 | nDCG@10 | MRR |
+|---|---|---|---|---|---|
+| **Media enmascarada** (oficial) | 0.2362 | 0.4925 | 0.5578 | 0.2649 | **0.3566** |
+| CLS (el que usa CERA) | 0.0101 | 0.0955 | 0.1608 | 0.0519 | 0.0835 |
+
+*Acierto@k*: algún trozo de la evidencia entra en los k primeros.
+*Artículo@k*: algún trozo del artículo correcto entra en los k primeros — en
+una respuesta legal lo que se cita es el artículo, así que recuperar otro
+trozo del mismo artículo sigue sirviendo.
+
+Con CLS el Acierto@1 es del 1%, apenas por encima del azar (0,3% con 333
+trozos). El baseline honesto es el de media; usar el de CLS inflaría
+artificialmente cualquier ganancia atribuida al fine-tuning.
 
 ## El corpus: por qué la 19.628 y no la 21.719
 
@@ -79,6 +100,8 @@ recuperar el anexo haría que el sistema cite texto que ya no rige.
 | `MAX_LENGTH = 128` | `256` | La prosa jurídica en español produce más *tokens* por palabra; truncar a 128 cortaría los chunks y, con ellos, las máscaras de racionales |
 | Chunks de 50 palabras / solape 10 | 100 / 25 | Un artículo de ley es una unidad semántica más larga y autocontenida que un *abstract* biomédico |
 | spaCy `en_core_web_sm` | `es_core_news_sm` | POS *tagging* en español para las máscaras ponderadas |
+| *Pooling* por CLS | Media enmascarada | El *pooling* oficial de Contriever es la media. Con CLS el modelo sin ajustar da embeddings degenerados y el ranking llega a invertirse (MRR 0.08 frente a 0.36) |
+| Atención CLS→token para el término KL | Atención *recibida* por cada token | Debe ser coherente con el *pooling*: si todos los tokens contribuyen al embedding, la señal pertinente es cuánta atención recibe cada uno, no cuánta le da el CLS |
 | `get_free_gpu()` vía `nvidia-smi` | CUDA → MPS → CPU | El desarrollo es en Apple Silicon |
 | Juez LLM por API (OpenAI / Mistral) | Modelos locales vía Ollama | Requisito de privacidad del proyecto |
 | Documentos sin estructura (`.txt` plano) | Artículos con jerarquía e incisos | La estructura de la ley es información aprovechable, no ruido |
