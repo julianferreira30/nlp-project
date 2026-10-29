@@ -41,6 +41,16 @@ RE_ART = re.compile(
     rf"^Art[íi]culo\s+(\d+)\s*({ORDINALES})?\s*(transitorio)?", re.I
 )
 
+# La Ley 21.719 numera sus propios articulos con ordinales en palabra
+# ("Artículo primero Transitorio") en vez de cifras.
+ORDINALES_PALABRA = (
+    "primero|segundo|tercero|cuarto|quinto|sexto|s[eé]ptimo|octavo|noveno|"
+    "d[eé]cimo|und[eé]cimo|duod[eé]cimo"
+)
+RE_ART_PALABRA = re.compile(
+    rf"^Art[íi]culo\s+({ORDINALES_PALABRA})\s*(transitorio)?\s*$", re.I
+)
+
 # Epigrafe: "Articulo 4.- Derechos del titular de datos. Toda persona..."
 RE_EPIGRAFE = re.compile(r"^Art[íi]culo\s+[^.]*\.-\s*([^.]{3,120})\.\s")
 
@@ -87,6 +97,19 @@ def extraer_nota(soup: BeautifulSoup) -> str | None:
     return " | ".join(n for n in notas if n) or None
 
 
+def _sin_tildes(texto: str) -> str:
+    """Elimina los diacriticos de una cadena.
+
+    Args:
+        texto: Cadena de entrada.
+
+    Returns:
+        str: La cadena sin marcas diacriticas combinantes.
+    """
+    desc = unicodedata.normalize("NFKD", texto)
+    return "".join(c for c in desc if not unicodedata.combining(c))
+
+
 def slug_articulo(nombre: str, usados: set[str]) -> str:
     """Construye un identificador unico y estable para un articulo.
 
@@ -107,13 +130,21 @@ def slug_articulo(nombre: str, usados: set[str]) -> str:
         partes = ["art", num]
         if sufijo:
             # Normalizar la tilde: "quáter" y "quater" son el mismo ordinal
-            s_norm = unicodedata.normalize("NFKD", sufijo.lower())
-            partes.append("".join(c for c in s_norm if not unicodedata.combining(c)))
+            partes.append(_sin_tildes(sufijo.lower()))
+        if trans:
+            partes.append("transitorio")
+        base = "_".join(partes)
+    elif RE_ART_PALABRA.match(nombre):
+        ord_pal, trans = RE_ART_PALABRA.match(nombre).groups()
+        partes = ["art", _sin_tildes(ord_pal.lower())]
         if trans:
             partes.append("transitorio")
         base = "_".join(partes)
     else:
-        base = re.sub(r"[^a-z0-9]+", "_", nombre.lower()).strip("_")[:40] or "parte"
+        # Las tildes deben caer antes del slug, o "Artículo" se convierte en
+        # "art_culo"
+        plano = _sin_tildes(nombre.lower())
+        base = re.sub(r"[^a-z0-9]+", "_", plano).strip("_")[:40] or "parte"
 
     art_id = base
     n = 2
@@ -126,7 +157,12 @@ def slug_articulo(nombre: str, usados: set[str]) -> str:
 
 
 def parsear_articulo(
-    nodo: dict, nombre: str, ruta: list[str], usados: set[str]
+    nodo: dict,
+    nombre: str,
+    ruta: list[str],
+    usados: set[str],
+    etiqueta: str = "",
+    prefijo: str = "",
 ) -> dict | None:
     """Convierte un nodo hoja de LeyChile en un registro de corpus.
 
@@ -135,6 +171,9 @@ def parsear_articulo(
         nombre: Nombre de la parte segun el indice, p. ej. "Artículo 8 bis".
         ruta: Nombres de los nodos contenedores, de Titulo a Parrafo.
         usados: Identificadores ya asignados, para garantizar unicidad.
+        etiqueta: Norma de la que proviene el articulo, p. ej. "19.628".
+        prefijo: Prefijo de identificador, para que dos normas con el mismo
+            nombre de articulo no colisionen en un corpus combinado.
 
     Returns:
         dict | None: Registro del articulo, o None si no tiene texto util.
@@ -172,10 +211,11 @@ def parsear_articulo(
     # El Encabezado, la Promulgacion y el Anexo no son texto normativo
     # vigente. El Anexo es especialmente peligroso para un RAG: contiene el
     # proyecto de ley de 1999, derogado, que contradice el texto actual.
-    es_normativo = bool(RE_ART.match(nombre))
+    es_normativo = bool(RE_ART.match(nombre) or RE_ART_PALABRA.match(nombre))
 
     return {
-        "id": slug_articulo(nombre, usados),
+        "id": prefijo + slug_articulo(nombre, usados),
+        "norma": etiqueta,
         "es_normativo": es_normativo,
         "id_parte": nodo["i"],
         "titulo": ruta[0] if ruta else None,
@@ -208,6 +248,9 @@ def _recorrer(
     ruta: list[str],
     usados: set[str],
     salida: list[dict],
+    excluir: set[int],
+    etiqueta: str,
+    prefijo: str,
 ) -> None:
     """Recorre el arbol de partes en profundidad extrayendo las hojas.
 
@@ -222,24 +265,41 @@ def _recorrer(
         ruta: Nombres de los contenedores ya atravesados.
         usados: Identificadores de articulo ya asignados.
         salida: Lista donde se acumulan los registros. Se rellena in situ.
+        excluir: Ids de parte a omitir junto con todo su subarbol.
+        etiqueta: Norma de la que proviene el articulo.
+        prefijo: Prefijo de identificador para el corpus combinado.
     """
     for nodo in nodos:
+        if nodo["i"] in excluir:
+            continue
+
         nombre = nombres.get(nodo["i"], f"Parte {nodo['i']}")
         hijos = nodo.get("h", [])
 
         if hijos:
-            _recorrer(hijos, nombres, ruta + [nombre], usados, salida)
+            _recorrer(
+                hijos, nombres, ruta + [nombre], usados, salida,
+                excluir, etiqueta, prefijo,
+            )
         else:
-            reg = parsear_articulo(nodo, nombre, ruta, usados)
+            reg = parsear_articulo(nodo, nombre, ruta, usados, etiqueta, prefijo)
             if reg:
                 salida.append(reg)
 
 
-def parsear_norma(data: dict) -> list[dict]:
+def parsear_norma(
+    data: dict,
+    excluir: set[int] | None = None,
+    etiqueta: str = "",
+    prefijo: str = "",
+) -> list[dict]:
     """Aplana el arbol de partes de una norma a una lista de articulos.
 
     Args:
         data: JSON devuelto por `get_norma_json` de LeyChile.
+        excluir: Ids de parte a omitir, con todo su subarbol.
+        etiqueta: Norma de la que proviene el articulo.
+        prefijo: Prefijo de identificador para el corpus combinado.
 
     Returns:
         list[dict]: Un registro por articulo, en orden de aparicion.
@@ -248,7 +308,10 @@ def parsear_norma(data: dict) -> list[dict]:
     _indice_nombres(data["estructura"], nombres)
 
     articulos: list[dict] = []
-    _recorrer(data["html"], nombres, [], set(), articulos)
+    _recorrer(
+        data["html"], nombres, [], set(), articulos,
+        excluir or set(), etiqueta, prefijo,
+    )
 
     return articulos
 
@@ -258,6 +321,22 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("entrada", type=Path, help="JSON descargado de LeyChile")
     ap.add_argument("--salida", type=Path, default=CORPUS_FILE)
+    ap.add_argument("--etiqueta", default="", help='Norma, p. ej. "19.628"')
+    ap.add_argument(
+        "--prefijo",
+        default="",
+        help="Prefijo de identificador para combinar varias normas",
+    )
+    ap.add_argument(
+        "--excluir",
+        default="",
+        help="Ids de parte a omitir, separados por comas, con su subarbol",
+    )
+    ap.add_argument(
+        "--append",
+        action="store_true",
+        help="Anadir al corpus existente en vez de reemplazarlo",
+    )
     args = ap.parse_args()
 
     import json
@@ -265,7 +344,14 @@ def main() -> None:
     with open(args.entrada, encoding="utf-8") as f:
         data = json.load(f)
 
-    articulos = parsear_norma(data)
+    excluir = {int(x) for x in args.excluir.split(",") if x.strip()}
+    articulos = parsear_norma(data, excluir, args.etiqueta, args.prefijo)
+
+    if args.append and args.salida.exists():
+        from src.common.io import load_jsonl
+
+        articulos = load_jsonl(args.salida) + articulos
+
     save_jsonl(articulos, args.salida)
 
     meta = data["metadatos"]
