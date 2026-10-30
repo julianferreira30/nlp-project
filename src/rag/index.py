@@ -37,7 +37,7 @@ def construir_chunks(
 
     chunks = []
     for art in corpus:
-        if not art["es_normativo"]:
+        if not art["es_normativo"] or not art.get("vigente", True):
             continue
 
         for i, c in enumerate(

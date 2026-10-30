@@ -163,6 +163,7 @@ def parsear_articulo(
     usados: set[str],
     etiqueta: str = "",
     prefijo: str = "",
+    transitorias_caducas: bool = False,
 ) -> dict | None:
     """Convierte un nodo hoja de LeyChile en un registro de corpus.
 
@@ -174,6 +175,8 @@ def parsear_articulo(
         etiqueta: Norma de la que proviene el articulo, p. ej. "19.628".
         prefijo: Prefijo de identificador, para que dos normas con el mismo
             nombre de articulo no colisionen en un corpus combinado.
+        transitorias_caducas: Si las disposiciones transitorias de esta norma
+            ya estan agotadas y no deben indexarse.
 
     Returns:
         dict | None: Registro del articulo, o None si no tiene texto util.
@@ -181,14 +184,19 @@ def parsear_articulo(
     soup = BeautifulSoup(nodo["t"], "lxml")
     nota = extraer_nota(soup)
 
+    # Separador vacio, no " ": la BCN inserta la nota marginal en medio de
+    # una palabra ("Ar<span>...</span>tículo 1°"), de modo que unir los nodos
+    # de texto con un espacio parte la palabra ("Ar tículo 1°"). El contenido
+    # de un div.p es todo en linea, asi que concatenar sin separador es lo
+    # correcto; `limpiar` colapsa despues los espacios reales.
     incisos_txt = [
-        limpiar(div.get_text(" ", strip=True))
+        limpiar(div.get_text("", strip=False))
         for div in soup.find_all("div", class_="p")
     ]
     incisos_txt = [t for t in incisos_txt if t]
 
     if not incisos_txt:
-        suelto = limpiar(soup.get_text(" ", strip=True))
+        suelto = limpiar(soup.get_text("", strip=False))
         if not suelto:
             return None
         incisos_txt = [suelto]
@@ -213,10 +221,20 @@ def parsear_articulo(
     # proyecto de ley de 1999, derogado, que contradice el texto actual.
     es_normativo = bool(RE_ART.match(nombre) or RE_ART_PALABRA.match(nombre))
 
+    # Las transitorias de la ley base quedaron agotadas: fijaban su propia
+    # entrada en vigencia en 1999 ("dentro del plazo de sesenta dias") y
+    # remiten a un decreto de 1928. Conservarlas en el indice no es neutro:
+    # ante "cuando entra en vigencia la ley" el recuperador las devuelve antes
+    # que la transitoria de la 21.719, que es la que fija el 01-12-2026, e
+    # induce al generador a afirmar un plazo legal inexistente.
+    es_transitorio = "transitorio" in nombre.lower()
+    vigente = not (transitorias_caducas and es_transitorio)
+
     return {
         "id": prefijo + slug_articulo(nombre, usados),
         "norma": etiqueta,
         "es_normativo": es_normativo,
+        "vigente": vigente,
         "id_parte": nodo["i"],
         "titulo": ruta[0] if ruta else None,
         "parrafo": ruta[1] if len(ruta) > 1 else None,
@@ -251,6 +269,7 @@ def _recorrer(
     excluir: set[int],
     etiqueta: str,
     prefijo: str,
+    transitorias_caducas: bool,
 ) -> None:
     """Recorre el arbol de partes en profundidad extrayendo las hojas.
 
@@ -268,6 +287,7 @@ def _recorrer(
         excluir: Ids de parte a omitir junto con todo su subarbol.
         etiqueta: Norma de la que proviene el articulo.
         prefijo: Prefijo de identificador para el corpus combinado.
+        transitorias_caducas: Si las transitorias de esta norma estan agotadas.
     """
     for nodo in nodos:
         if nodo["i"] in excluir:
@@ -279,10 +299,13 @@ def _recorrer(
         if hijos:
             _recorrer(
                 hijos, nombres, ruta + [nombre], usados, salida,
-                excluir, etiqueta, prefijo,
+                excluir, etiqueta, prefijo, transitorias_caducas,
             )
         else:
-            reg = parsear_articulo(nodo, nombre, ruta, usados, etiqueta, prefijo)
+            reg = parsear_articulo(
+                nodo, nombre, ruta, usados, etiqueta, prefijo,
+                transitorias_caducas,
+            )
             if reg:
                 salida.append(reg)
 
@@ -292,6 +315,7 @@ def parsear_norma(
     excluir: set[int] | None = None,
     etiqueta: str = "",
     prefijo: str = "",
+    transitorias_caducas: bool = False,
 ) -> list[dict]:
     """Aplana el arbol de partes de una norma a una lista de articulos.
 
@@ -300,6 +324,7 @@ def parsear_norma(
         excluir: Ids de parte a omitir, con todo su subarbol.
         etiqueta: Norma de la que proviene el articulo.
         prefijo: Prefijo de identificador para el corpus combinado.
+        transitorias_caducas: Si las transitorias de esta norma estan agotadas.
 
     Returns:
         list[dict]: Un registro por articulo, en orden de aparicion.
@@ -310,7 +335,7 @@ def parsear_norma(
     articulos: list[dict] = []
     _recorrer(
         data["html"], nombres, [], set(), articulos,
-        excluir or set(), etiqueta, prefijo,
+        excluir or set(), etiqueta, prefijo, transitorias_caducas,
     )
 
     return articulos
@@ -333,6 +358,11 @@ def main() -> None:
         help="Ids de parte a omitir, separados por comas, con su subarbol",
     )
     ap.add_argument(
+        "--transitorias-caducas",
+        action="store_true",
+        help="Marcar las transitorias de esta norma como no vigentes",
+    )
+    ap.add_argument(
         "--append",
         action="store_true",
         help="Anadir al corpus existente en vez de reemplazarlo",
@@ -345,7 +375,9 @@ def main() -> None:
         data = json.load(f)
 
     excluir = {int(x) for x in args.excluir.split(",") if x.strip()}
-    articulos = parsear_norma(data, excluir, args.etiqueta, args.prefijo)
+    articulos = parsear_norma(
+        data, excluir, args.etiqueta, args.prefijo, args.transitorias_caducas
+    )
 
     if args.append and args.salida.exists():
         from src.common.io import load_jsonl
@@ -357,12 +389,15 @@ def main() -> None:
     meta = data["metadatos"]
     n_inc = sum(a["n_incisos"] for a in articulos)
     n_chars = sum(len(a["texto"]) for a in articulos)
+    n_caducas = sum(1 for a in articulos if not a["vigente"])
 
     print(f"Norma    : {meta['titulo_norma']}")
     print(f"Version  : {meta['fecha_version']} (vigencia {meta['vigencia']['inicio_vigencia']})")
     print(f"Articulos: {len(articulos)}")
     print(f"Incisos  : {n_inc}")
     print(f"Caracteres de texto normativo: {n_chars:,}")
+    if n_caducas:
+        print(f"Transitorias agotadas (fuera del indice): {n_caducas}")
     print(f"Corpus escrito en: {args.salida}")
 
 

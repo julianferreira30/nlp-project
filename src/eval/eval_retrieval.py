@@ -31,6 +31,7 @@ from config import (  # noqa: E402
     PROCESSED_DIR,
     RESULTS_DIR,
     RETRIEVER_BASE,
+    RETRIEVER_POOLING,
 )
 from src.common.device import get_device  # noqa: E402
 from src.common.io import load_jsonl  # noqa: E402
@@ -152,7 +153,7 @@ def main() -> None:
     """Punto de entrada: evalua y guarda el resultado."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--modelo", default=RETRIEVER_BASE)
-    ap.add_argument("--pooling", choices=["media", "cls"], default="media")
+    ap.add_argument("--pooling", choices=["media", "cls"], default=RETRIEVER_POOLING)
     ap.add_argument("--particion", default="test")
     ap.add_argument("--sufijo", default="")
     ap.add_argument("--etiqueta", default="", help="Nombre para el archivo de salida")

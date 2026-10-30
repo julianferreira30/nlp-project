@@ -110,6 +110,8 @@ class Codificador:
         pooling: str = "media",
         max_length: int = 256,
         con_atenciones: bool = False,
+        prefijo_consulta: str = "",
+        prefijo_pasaje: str = "",
     ):
         """Carga el modelo y el tokenizador.
 
@@ -120,6 +122,10 @@ class Codificador:
             max_length: Longitud maxima de secuencia.
             con_atenciones: Si el modelo debe poder devolver atenciones, lo
                 que obliga a usar el backend `eager`.
+            prefijo_consulta: Prefijo que el modelo espera en las consultas.
+                La familia E5 se entreno con "query: " y degrada sin el.
+            prefijo_pasaje: Prefijo que el modelo espera en los pasajes,
+                p. ej. "passage: ".
 
         Raises:
             ValueError: Si el pooling solicitado no existe.
@@ -133,6 +139,8 @@ class Codificador:
         self.max_length = max_length
         self.dispositivo = dispositivo
         self.con_atenciones = con_atenciones
+        self.prefijo_consulta = prefijo_consulta
+        self.prefijo_pasaje = prefijo_pasaje
 
         self.tokenizer = AutoTokenizer.from_pretrained(modelo)
         self.modelo = AutoModel.from_pretrained(
@@ -177,7 +185,11 @@ class Codificador:
 
     @torch.no_grad()
     def codificar(
-        self, textos: list[str], batch_size: int = 32, progreso: bool = False
+        self,
+        textos: list[str],
+        batch_size: int = 32,
+        progreso: bool = False,
+        es_consulta: bool | None = None,
     ) -> torch.Tensor:
         """Codifica una lista de textos por lotes.
 
@@ -185,11 +197,18 @@ class Codificador:
             textos: Cadenas a codificar.
             batch_size: Tamano de lote.
             progreso: Si se muestra una barra de progreso.
+            es_consulta: True para anteponer el prefijo de consulta, False
+                para el de pasaje. None no antepone nada.
 
         Returns:
             torch.Tensor: Embeddings normalizados en CPU, de forma
                 (len(textos), hidden).
         """
+        if es_consulta is True and self.prefijo_consulta:
+            textos = [self.prefijo_consulta + t for t in textos]
+        elif es_consulta is False and self.prefijo_pasaje:
+            textos = [self.prefijo_pasaje + t for t in textos]
+
         iterador = range(0, len(textos), batch_size)
         if progreso:
             from tqdm import tqdm
