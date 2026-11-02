@@ -130,6 +130,7 @@ normas envueltas en verbos de modificación en vez de normas enunciadas.
 - **Fuente**: `nuevo.leychile.cl/servicios/Navegar/get_norma_json` (API de la
   Biblioteca del Congreso Nacional)
 - **Base**: Ley 19.628 `idNorma=141599`, versión `2026-12-01`
+  (archivo `data/raw/ley19628_2026_partes.json`)
 - **Complemento**: Ley 21.719 `idNorma=1209272`, solo sus artículos propios y
   transitorios. Sin ellos no hay evidencia para las preguntas sobre entrada en
   vigencia, que es el ejemplo de la propia definición del proyecto.

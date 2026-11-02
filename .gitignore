@@ -15,9 +15,9 @@ data/processed/
 data/raw/*.pdf
 data/raw/*.html
 
-# Resultados de corridas (los definitivos se versionan a mano con -f)
-results/**/*.json
-!results/.gitkeep
+# Los resultados SI se versionan: son la evidencia de las decisiones del
+# proyecto (p. ej. de que la capa de recuperacion sea bge-m3) y los necesita
+# cualquiera que clone el repo para reproducir o cuestionar las tablas.
 
 # Sistema
 .DS_Store
