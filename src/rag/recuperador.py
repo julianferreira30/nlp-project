@@ -5,7 +5,7 @@ tiene que ser identica para todos: el mismo indice, el mismo pooling y los
 mismos pasajes para una pregunta dada. De lo contrario, una diferencia en las
 respuestas no seria atribuible al tamano del modelo.
 
-Los embeddings del corpus se calculan una vez y se guardan en disco: son 333
+Los embeddings del corpus se calculan una vez y se guardan en disco: son 329
 pasajes, pero recalcularlos en cada corrida de cada modelo seria tiempo
 regalado y una fuente de variacion innecesaria.
 """
@@ -45,6 +45,9 @@ class Recuperador:
             cache: Archivo donde guardar los embeddings del corpus. Si se
                 omite, se deriva del modelo y el pooling.
         """
+
+        self.modelo = modelo
+        self.pooling = pooling
         self.chunks = construir_chunks()
         self.codificador = Codificador(
             modelo, get_device(), pooling=pooling, max_length=MAX_LENGTH
@@ -55,7 +58,10 @@ class Recuperador:
             cache = PROCESSED_DIR / nombre
 
         if cache.exists():
-            self.emb = torch.load(cache)
+            # `weights_only=True` evita advertencias de deserializacion en
+            # PyTorch 2.4+ y `map_location="cpu"` mantiene la matriz en CPU
+            # para no retener VRAM innecesaria.
+            self.emb = torch.load(cache, map_location="cpu", weights_only=True)
             if self.emb.shape[0] != len(self.chunks):
                 # El corpus cambio desde que se guardo la cache
                 self.emb = self._calcular(cache)
@@ -72,13 +78,62 @@ class Recuperador:
             torch.Tensor: Embeddings de forma (n_chunks, hidden).
         """
         emb = self.codificador.codificar(
-            [c["texto"] for c in self.chunks], batch_size=64, progreso=True
+            [c["texto"] for c in self.chunks],
+            batch_size=64,
+            progreso=True,
+            es_consulta=False,
         )
         torch.save(emb, cache)
         return emb
 
+    def buscar_lote(
+        self,
+        preguntas: list[str],
+        k: int = 5,
+        batch_size: int = 32,
+        progreso: bool = False,
+    ) -> list[list[dict]]:
+        """Devuelve los k pasajes mas similares para cada consulta del lote.
+
+        Codificar en lote es mas rapido que llamar a `buscar` en un bucle y
+        permite precalcular todo el benchmark de una sola vez.
+
+        Args:
+            preguntas: Consultas en lenguaje natural.
+            k: Numero de pasajes a devolver por consulta.
+            batch_size: Tamano de lote para el codificador.
+            progreso: Si se muestra una barra de progreso al codificar.
+
+        Returns:
+            list[list[dict]]: Para cada pregunta, los pasajes ordenados por
+                `score` descendente.
+        """
+        if not preguntas:
+            return []
+
+        q = self.codificador.codificar(
+            preguntas,
+            batch_size=batch_size,
+            progreso=progreso,
+            es_consulta=True,
+        )
+        scores = q @ self.emb.T
+        top = torch.topk(scores, k=min(k, len(self.chunks)), dim=1)
+
+        resultados: list[list[dict]] = []
+        for vals, idxs in zip(top.values.tolist(), top.indices.tolist()):
+            resultados.append(
+                [
+                    {**self.chunks[i], "score": round(float(s), 4)}
+                    for s, i in zip(vals, idxs)
+                ]
+            )
+
+        return resultados
+        
+
     def buscar(self, pregunta: str, k: int = 5) -> list[dict]:
-        """Devuelve los k pasajes mas similares a la pregunta.
+        """Devuelve los k pasajes mas similares a una unica pregunta.
 
         Args:
             pregunta: Consulta en lenguaje natural.
@@ -87,14 +142,8 @@ class Recuperador:
         Returns:
             list[dict]: Pasajes con su `score`, de mayor a menor.
         """
-        q = self.codificador.codificar([pregunta])
-        scores = (q @ self.emb.T)[0]
-        top = torch.topk(scores, k=min(k, len(self.chunks)))
 
-        return [
-            {**self.chunks[i], "score": round(float(s), 4)}
-            for s, i in zip(top.values, top.indices)
-        ]
+        return self.buscar_lote([pregunta], k=k)[0]
 
 
 if __name__ == "__main__":
