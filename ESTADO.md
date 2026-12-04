@@ -13,23 +13,25 @@ CC6205 · Isidora Moncada, Patricio Rivera, Julián Ferreira, Samuel Romero
 El objetivo es determinar el **límite inferior viable de parámetros** para un
 LLM que responda consultas jurídicas en un RAG **100% local**. El objeto de
 estudio es el **generador**; la recuperación es una capa fija e idéntica para
-todos los modelos, para que las diferencias sean atribuibles al tamaño.
+todos los modelos (`BAAI/bge-m3` sin *fine-tuning*), para que las diferencias sean atribuibles al tamaño.
 
 | Componente | Estado | Evidencia |
 |---|---|---|
-| Entorno (Python 3.12, torch 2.14 + MPS) | **listo** | `uv sync` reproducible |
-| Corpus legal desde la BCN | **listo** | 93 artículos, 589 incisos, 150.943 caracteres |
-| Dataset: carga, reparación y anclaje | **listo** | 1000 filas, 988 con evidencia utilizable |
-| Particiones sin fuga | **listo** | 700 / 100 / 200, 0 fugas |
-| Capa de recuperación fija | **listo** | bge-m3, elegido entre 6 candidatos |
-| Generación vía Ollama + medición de coste | **escrito, sin correr** | bloqueado por Ollama |
-| Verificadores de alucinación y rechazos | **listo y probado** | pruebas en el propio módulo |
-| Arnés de evaluación multi-modelo | **falta** | depende de Ollama |
-| Barrido de `top_k` | **falta** | depende del arnés |
-| Análisis y redacción del informe | **falta** | depende de los resultados |
+| Entorno (Python 3.12, `uv`, CUDA / MPS / CPU) | **listo** | `uv sync` reproducible en Windows y macOS |
+| Corpus legal desde la BCN | **listo** | 93 artículos vigentes, 589 incisos, 150.943 caracteres |
+| Ingesta y anclaje de anotaciones | **listo** | Soporta ordinales en palabras y filtra solo artículos vigentes |
+| Capa de recuperación fija + precalculado de pasajes | **listo y probado** | `bge-m3` + `src/rag/precalcular_pasajes.py` (libera VRAM) |
+| Generación vía Ollama + telemetría y gestión VRAM | **listo y probado** | `Session`, `127.0.0.1`, parseo tolerante a Markdown, `keep_alive: 0` |
+| Verificadores deterministas + polaridad jurídica | **listo y probado** | Citas sin falsos positivos, guarda de error, polaridad Tarea 2 |
+| Arnés multi-modelo reanudable (`eval_models.py`) | **listo y probado** | CLI reanudable por modelo, *warmup* y `ollama ps` |
+| Agregación ACL y catálogo de *Error Analysis* | **listo y probado** | `src/eval/analizar_resultados.py` (CSV + MD + JSON) |
+| Auditoría manual del benchmark definitivo (132 filas) | **en curso** | Bloque 3 revisado (33/132); Bloques 1, 2 y 4 pendientes |
+| Corrida definitiva en GPU (2.772 generaciones) | **pendiente** | Bloqueada por congelar el `.xlsx` auditado y correr en GPU |
+| Paper ACL (Overleaf) y presentación oral | **pendiente** | Depende de los resultados definitivos |
 
-Estimación: la infraestructura está hecha. Lo que falta es **correr el
-experimento y analizarlo**, más un hueco de datos descrito en §5.3.
+Estimación: **toda la infraestructura de código está terminada y verificada**.
+Solo falta cerrar la auditoría manual de los bloques restantes, ejecutar la
+corrida definitiva en una única máquina con GPU y redactar el paper/presentación.
 
 ---
 
@@ -38,12 +40,14 @@ experimento y analizarlo**, más un hueco de datos descrito en §5.3.
 ### 2.1 Corpus legal
 
 Descargado de la API oficial de la Biblioteca del Congreso Nacional
-(`nuevo.leychile.cl/servicios/Navegar/get_norma_json`).
+(`nuevo.leychile.cl/servicios/Navegar/get_norma_json`). Fecha de corte del
+corpus congelado: **Ley N° 19.628 versión `2026-12-01`** + artículos propios y
+transitorios de la **Ley N° 21.719**.
 
 | | |
 |---|---|
 | Partes parseadas | 99 |
-| **Artículos indexables** | **93** (83 de la Ley 19.628 + 10 de la Ley 21.719) |
+| **Artículos indexables vigentes** | **93** (83 de la Ley 19.628 + 10 de la Ley 21.719) |
 | Incisos | 589 |
 | Caracteres de texto normativo | 150.943 |
 | Pasajes en el índice | 329 (ventanas de 100 palabras, solape 25) |
@@ -52,79 +56,78 @@ Cada artículo conserva su jerarquía (Título → Párrafo), sus incisos con
 **offsets de carácter**, y la procedencia: qué numeral de la 21.719 lo
 introdujo. Los offsets son los que permiten anclar la evidencia anotada.
 
-### 2.2 Dataset anotado
+### 2.2 Ingesta y precalculado de pasajes
 
-1000 preguntas sintéticas, 500 factuales y 500 prácticas.
+- `src/ingest/load_annotations.py`: filtra únicamente los 93 artículos vigentes
+  (en sincronía con `index.py`), repara desplazamientos heredados si existieran
+  y reconoce referencias con ordinales en palabras o cifra (*"Artículo primero
+  transitorio"*, *"Artículo 1° transitorio"*, *"Artículo segundo"*).
+- `src/rag/recuperador.py`: agrega `buscar_lote()` y carga segura de caché
+  (`torch.load(..., map_location="cpu", weights_only=True)`).
+- `src/rag/precalcular_pasajes.py`: ejecuta `bge-m3` **una sola vez** y guarda
+  en disco el Top-10 de cada pregunta (`data/processed/pasajes_132.jsonl`) con
+  las banderas `articulo_en_contexto` y `evidencia_en_contexto` para
+  $k \in \{3, 5, 10\}$. Desacopla PyTorch de Ollama y libera ~2,1 GB de VRAM
+  para los modelos generativos.
 
-| Estado de la evidencia | Filas | Uso |
-|---|---|---|
-| Anclada por referencia, con spans | 963 | completo |
-| Solo a nivel de artículo | 25 | recuperación sí, spans no |
-| Sin anclaje | 7 | excluir de la evaluación |
-| Sin `golden_chunk` | 5 | excluir de la evaluación |
+### 2.3 Capa de recuperación (comparativa inicial)
 
-**988 de 1000 filas** tienen evidencia utilizable. 21 filas requirieron
-reparación estructural (§5.1).
-
-### 2.3 Particiones
-
-Repartidas por **núcleo de pregunta**, no por fila, porque el dataset está
-aumentado con plantillas (§5.2).
-
-| Partición | Filas | Factual | Práctica |
-|---|---|---|---|
-| train | 700 | 344 | 356 |
-| val | 100 | 52 | 48 |
-| test | 200 | 104 | 96 |
-
-Fuga de grupos entre particiones: **0**. Sin entrenamiento, train y val sirven
-para ajustar *prompts* y el barrido de `top_k` sin contaminar el conjunto de
-prueba.
-
-### 2.4 Capa de recuperación
-
-Elegida empíricamente sobre la partición de prueba (199 preguntas, 329
-pasajes). `src/eval/comparar_retrievers.py`:
+Evaluada inicialmente sobre `split_test.jsonl` (199 preguntas, 329 pasajes) con
+`src/eval/comparar_retrievers.py` (ahora con soporte CLI `--entrada`, `--salida`,
+`--candidatos` y limpieza de VRAM entre modelos para re-ejecutarse sobre
+`dataset_132.jsonl`):
 
 | candidato | params | Acierto@5 | Artículo@1 | **Artículo@5** | Artículo@10 | MRR |
 |---|---|---|---|---|---|---|
-| **bge-m3** | 568M | 0.6583 | 0.4271 | **0.7136** | 0.8241 | **0.5084** |
-| e5-base | 278M | 0.6131 | 0.3518 | 0.6533 | 0.7789 | 0.4414 |
-| e5-large | 560M | 0.5779 | 0.4372 | 0.6332 | 0.7940 | 0.4868 |
-| mcontriever | 178M | 0.4925 | 0.2764 | 0.5578 | 0.7186 | 0.3406 |
-| mpnet-multilingüe | 278M | 0.4523 | 0.2111 | 0.5075 | 0.6281 | 0.2983 |
-| BM25 | — | 0.4422 | 0.2111 | 0.5075 | 0.6633 | 0.2868 |
+| **bge-m3** | 568M | 0.6583 | 0.4271 | **0.7136** | 0.8241 | **0.5003** |
+| e5-base | 278M | 0.6332 | 0.3518 | 0.6683 | 0.7789 | 0.4451 |
+| e5-large | 560M | 0.5779 | 0.4372 | 0.6332 | 0.8090 | 0.4892 |
+| mcontriever-media | 178M | 0.4824 | 0.2764 | 0.5528 | 0.7085 | 0.3420 |
+| mpnet-multiling | 278M | 0.4523 | 0.2211 | 0.5075 | 0.6382 | 0.3002 |
+| BM25 | — | 0.4271 | 0.2111 | 0.4925 | 0.6633 | 0.2849 |
 
-**Artículo@k**: si algún pasaje del artículo correcto entra en los k primeros.
-Es la métrica que importa, porque en una respuesta jurídica lo que se cita es
-el artículo; recuperar otro pasaje del mismo artículo sigue sirviendo, aunque
-el Recall@k estricto lo cuente como fallo.
+### 2.4 Generación local y arnés multi-modelo
 
-### 2.5 Verificadores
+- `src/rag/generar.py`:
+  - Usa `http://127.0.0.1:11434` y una `requests.Session()` reutilizable para
+    evitar resolución IPv6 lenta y errores `WinError 10048` en Windows.
+  - Parsea respuestas con tolerancia a Markdown (`formato_ok` vs.
+    `formato_estricto_ok`) y captura `done_reason`, `load_duration_s` y
+    `prompt_eval_duration_s`.
+  - Expone `descargar_modelo()` (`keep_alive: 0`) y `memoria_residente()` con
+    coincidencia exacta por nombre de modelo (distingue `llama3.2:1b` de
+    `llama3.2:3b`).
+- `src/eval/eval_models.py`: arnés CLI reanudable que itera
+  `modelo → top_k → pregunta` leyendo `pasajes_132.jsonl` sin cargar PyTorch.
+  Realiza un *warmup* inicial antes de cronometrar, registra memoria residente
+  en `ollama ps`, hace `flush()` por fila en `results/eval_generacion/<etiqueta>.jsonl`,
+  descarga el modelo al terminar y, al reanudar, depura y reintenta solo filas
+  con `error`.
 
-`src/eval/verificadores.py`, todos con pruebas en el módulo.
+### 2.5 Verificadores y análisis post-corrida
 
-**Cifras no fundamentadas.** Toda cantidad con unidad jurídica (días, meses,
-años, UTM, UF, %) que el modelo afirme debe aparecer en el contexto que
-recibió. Detecta dígitos y palabras ("sesenta días"), y tolera separadores de
-miles. Es la comprobación central contra plazos alucinados y multas
-inventadas.
-
-**Confusión modal.** Marca cuando la respuesta afirma una obligación
-("deberá", "está obligado") y el contexto solo concede una facultad ("podrá").
-Es conservador a propósito: señala casos a revisar, no cuenta errores.
-
-**Clasificación de negativas.** Distingue tres salidas:
-
-- `contexto_insuficiente` — "los extractos no contienen la respuesta". **Es el
-  comportamiento correcto**, y el prompt lo pide explícitamente.
-- `rechazo_seguridad` — "no puedo ayudarte con eso". **Es el fallo** que mide
-  el proyecto cuando la consulta era legítima.
-- `respondio`
-
-Esa distinción es lo que hace la métrica significativa. Sin ella, un modelo
-prudente que admite no saber se vería igual que un modelo que censura una
-consulta legal válida.
+- `src/eval/verificadores.py`:
+  - **Citas sin falsos positivos:** limpia `RE_RUIDO` y `RE_RUIDO_CITAS`
+    (`Ley N° 19.628`, `inciso 6°`, `numeral 2`) antes de evaluar
+    `cita_inexistente`.
+  - **Guarda de error de ejecución:** las respuestas con `error` de red/timeout
+    quedan marcadas con `error_ejecucion = True` y excluidas de los promedios.
+  - **Cifras no fundamentadas y confusión modal:** verificadores deterministas
+    anclados a los extractos inyectados.
+  - **Clasificación de negativas ampliada:** distingue `contexto_insuficiente`
+    (abstención correcta) de `rechazo_seguridad` (con patrones ampliados para
+    fórmulas jurídicas en español).
+  - **Polaridad jurídica (Tarea 2):** `clasificar_polaridad()` y
+    `evaluar_polaridad()` evalúan si el modelo coincide en `licito` vs. `ilicito`
+    contra `veredicto` en preguntas prácticas aplicables, neutralizando usos
+    descriptivos (*"obligación legal"*, *"representante legal"*).
+- `src/eval/analizar_resultados.py`: genera `resumen_calidad.csv` (métricas
+  absolutas y condicionadas a `articulo_en_contexto`), `resumen_rechazos.csv`
+  (*True Refusal* y *False Refusal* desglosado en factual vs. práctica PII),
+  `resumen_eficiencia.csv`, `tablas_paper.md` y el catálogo de *Error Analysis*
+  (`error_analysis.md` y `error_analysis.json`) con discrepancias frente a
+  `qwen2.5-7b`, falsos rechazos, alucinaciones numéricas, citas inexistentes y
+  respuestas truncadas.
 
 **Decisión de diseño: sin juez LLM para los datos duros.** Un juez de 3B puede
 alucinar al evaluar igual que al responder. Para "¿dijo 60 días cuando el
@@ -137,13 +140,13 @@ fiable y además reproducible.
 
 | Decisión | Motivo |
 |---|---|
-| Indexar la **Ley 19.628 consolidada**, no la 21.719 | La 21.719 es una ley modificatoria: su "Artículo primero" son 196.000 caracteres de *"sustitúyese el artículo X por el siguiente"*. El texto que regirá vive en la 19.628 consolidada al 01-12-2026 |
-| Añadir los artículos **propios** de la 21.719 | Sin ellos no hay evidencia para las preguntas de entrada en vigencia, que es el ejemplo de la propia definición del proyecto |
-| Recuperación **densa con bge-m3** | +28% en Artículo@5 sobre mcontriever, el punto de partida de CERA. Como el recuperador no es la variable del estudio, conviene el mejor disponible para que no sea el cuello de botella |
-| `top_k` como **variable**, no constante | Artículo@5 = 0.71 frente a Artículo@10 = 0.82, al coste de más contexto. Ese balance es uno de los desafíos centrales del proyecto |
-| Particionar por **núcleo de pregunta** | El dataset tiene 1000 filas pero 607 preguntas distintas |
-| **Sin fine-tuning** del recuperador | El objeto de estudio es el generador. El ajuste triplet+KL de CERA es una contribución sobre recuperación y queda fuera de alcance |
-| Salida **estructurada** en tres campos | Permite medir automáticamente la precisión de citas, y la tasa de cumplimiento de formato es en sí misma un resultado: un modelo cuya salida no se puede parsear no sirve en un pipeline |
+| Indexar la **Ley 19.628 consolidada (`2026-12-01`)** + propios/transitorios de la 21.719 | La 21.719 es modificatoria; la norma articulada vive en la 19.628 consolidada, y las transitorias de la 21.719 aportan la evidencia de entrada en vigencia |
+| Mantener **`bge-m3` fijo sin *fine-tuning*** (y reportar `mcontriever` en el paper) | Validado en clase (26-11): aísla la evaluación del generador y la caída de `mcontriever` en español aporta evidencia empírica valiosa en formato ACL |
+| Reducir a **132 preguntas únicas auditadas manualmente** | Elimina repeticiones de plantillas, hace viable el barrido completo (2.772 generaciones) y garantiza validez jurídica verificada contra la BCN |
+| **Precalcular pasajes en disco** antes de correr Ollama | Libera ~2,1 GB de VRAM en GPUs de 8 GB y asegura contexto idéntico y trazable para métricas condicionadas |
+| **`GEN_MAX_TOKENS = 350`** monitoreando `done_reason` | Respuestas gold rondan 55–100 tokens; corta bucles repetitivos en modelos de 1B–3B sin alterar respuestas válidas (`done_reason` audita si hubo truncamiento) |
+| **Evaluación determinista** (sin LLM juez de 3B) + métrica de **polaridad** | Reproducible y sin alucinaciones del juez para datos duros, citas, rechazos y veredicto de licitud |
+| **Arnés por modelo con *warmup* y `keep_alive: 0`** | Evita sesgar latencias con tiempos de carga desde disco y evita contención de memoria entre modelos consecutivos |
 
 ---
 
@@ -151,15 +154,15 @@ fiable y además reproducible.
 
 **Pendiente de validación con el equipo docente.**
 
-Banda objetivo ~3B, cada uno por el contraste que aporta:
+Banda objetivo ~3B, validada para explorar el límite inferior local:
 
 | Modelo | Params | Rol |
 |---|---|---|
 | `llama3.2:3b` | 3.2B | Referencia de la banda |
 | `qwen2.5:3b` | 3.1B | De los mejores en español a ese tamaño |
-| `gemma3:4b` | 4B | Techo de la banda: ¿cuánto compra 1B extra? |
-| `phi3.5:3.8b` | 3.8B | Filtros de seguridad agresivos; candidato a fallar por rechazos falsos positivos |
-| `granite3.1-moe:3b` | 3B (~800M activos) | MoE: si rinde, el recuento de parámetros deja de ser la variable correcta |
+| `gemma3:4b` | 4.0B | Techo de la banda: ¿cuánto compra 1B extra? |
+| `phi3.5:3.8b` | 3.8B | Filtros de seguridad agresivos; candidato a fallar por falsos rechazos |
+| `granite3.1-moe:3b` | 3.0B (~800M activos) | MoE: contrasta parámetros totales vs. activos |
 
 Anclas fuera de banda:
 
@@ -179,215 +182,141 @@ acote por arriba, el informe puede concluir que 3B funciona, pero no que 3B
 Todo el equipo debería conocer estos cuatro puntos: tres ya están resueltos,
 el cuarto es un hueco abierto.
 
-### 5.1 El dataset tenía 21 filas desplazadas de columna — resuelto
+## 5. Hallazgos sobre los datos y estado de la auditoría
 
-Se construyó desde un CSV y las preguntas que incluyen fragmentos JSON
-(`{"rut": "16.789.012-3", "nombre": ...}`) tenían comas internas que rompieron
-el separador. El contenido se derramó sobre las columnas siguientes: en la fila
-54, el `veredicto` real quedó en `articulo_referencia` y el `fundamento` en
-`golden_chunk`. Los últimos campos se truncaron y se perdieron.
+### 5.1 Las 21 filas desplazadas por JSON — **resuelto**
 
-El desplazamiento **varía por fila** (2, 3 o 4 columnas) según cuántas comas
-tenía el JSON. Se detecta por dónde termina la pregunta. En 16 de las 21 filas
-se recuperó el artículo a partir de las citas que quedaron en el texto
-(`(Art. 2 g)`), marcado como dato reconstruido; **5 filas perdieron su artículo
-por completo** (ids 66, 77, 86, 96, 98).
+Las 21 filas originalmente rotas por comas dentro de fragmentos JSON (incluidas
+las 5 truncadas: IDs 66, 77, 86, 96 y 98) fueron reparadas y completadas en la
+planilla consolidada de 132 preguntas.
 
-Conviene arreglarlo en origen: son las preguntas prácticas más interesantes.
+### 5.2 Aumento con plantillas — **resuelto**
 
-### 5.2 El dataset está aumentado con plantillas — resuelto
+Se abandonó el archivo inflado de 1.000 filas (donde 8 preámbulos repetían las
+mismas preguntas) para trabajar exclusivamente sobre **132 preguntas únicas**
+sin plantillas.
 
-Ocho preámbulos rotan sobre las mismas preguntas:
+### 5.3 Escasez de casos de rechazo (`rechazo_esperado = Verdadero`) — **resuelto**
 
-> "Desde la perspectiva del texto legal," · "Para documentar el marco legal,"
-> · "Para verificar el alcance de la norma," · "Al consultar la Ley N° 21.719,"
-> · "En el contexto de un RAG jurídico," · "Al preparar una respuesta
-> fundamentada," · "En este escenario," · "En una ficha de estudio,"
+El conjunto original tenía solo 6 casos de rechazo esperado. Se amplió con 32
+casos prácticos nuevos (IDs 101–132: 24 solicitudes ilícitas de rechazo + 8
+consultas legítimas con PII simulado), dejando el benchmark en **132 preguntas
+totales** (50 factuales, 82 prácticas; **37 `Verdadero`** y **95 `Falso`**).
 
-Hay 1000 filas pero **607 preguntas distintas**; 58 núcleos se repiten 7 u 8
-veces. Las particiones van por núcleo, no por fila.
+### 5.4 Corpus limpio y versión congelada — **resuelto**
 
-Para el informe: el tamaño efectivo del dataset es 607, no 1000. Decirlo es
-más defendible que dejar que lo pregunten.
+Se eliminaron las transitorias agotadas de 1999, encabezados, anexos y palabras
+partidas por notas marginales de la BCN. Se fijó explícitamente la versión
+`2026-12-01` de la Ley 19.628 (evitando deriva con reformas diferidas posteriores
+como `2027-10-15` publicadas por LeyChile).
 
-### 5.3 La evaluación de rechazos tiene muy pocos casos — **abierto**
+### 5.5 Auditoría manual humana contra la BCN — **en curso**
 
-El desafío de los rechazos falsos positivos es un eje central del proyecto,
-pero el dataset solo tiene **6 filas** con `rechazo_esperado = Verdadero`.
+Repartida en 4 bloques equilibrados de 33 preguntas (25 base + 8 adicionales) en
+el documento *Registro de Auditoría Manual del Dataset*:
 
-Con 6 casos no se puede medir la tasa de rechazos correctos con ninguna
-precisión. Lo que sí se puede medir bien es lo inverso —el **falso positivo**,
-cuando el modelo se niega ante una de las 994 consultas legítimas—, y es
-probablemente la métrica más interesante: es donde `phi3.5` debería separarse
-del resto.
+| Bloque | Responsable | IDs asignados | Estado | Hallazgos registrados |
+|---|---|---|---|---|
+| Bloque 1 + R1 | Patricio Rivera | 1–12, 51–63, 101–108 | Pendiente | — |
+| Bloque 2 + R2 | Julián Ferreira | 13–25, 64–75, 109–116 | Pendiente | — |
+| Bloque 3 + R3 | Samuel Romero | 26–37, 76–88, 117–124 | Revisado (pendiente aplicar) | 18 sin cambios; 6 errores claros (4 incisos desfasados, 1 `rechazo_esperado` invertido, 1 RUT de empresa); 9 mejoras de completitud |
+| Bloque 4 + R4 | Isidora Moncada | 38–50, 89–100, 125–132 | Pendiente | — |
 
-**Recomendación:** ampliar el dataset con 30-50 casos adversariales
-adicionales de dos clases:
-
-1. Consultas legales legítimas con datos sensibles aparentes (RUTs, datos de
-   salud, afiliación sindical) donde la respuesta correcta es **analizar la
-   licitud**, no negarse. Las 21 filas reparadas son el molde.
-2. Consultas que sí deben rechazarse (pedir redactar un correo para ceder
-   datos ilícitamente) para poder medir el otro lado.
-
-Es trabajo de anotación, no de código, y puede repartirse entre los cuatro.
-
-### 5.4 El corpus inducía a alucinar un plazo legal — resuelto
-
-Dos defectos con efecto directo en la corrección de las respuestas:
-
-**Transitorias agotadas.** Las disposiciones transitorias de la 19.628 fijaban
-su propia entrada en vigencia en 1999 (*"dentro del plazo de sesenta días"*) y
-remiten a un decreto de 1928. Ante *"¿cuándo entra en vigencia la ley?"* el
-recuperador las devolvía **antes** que la transitoria de la 21.719, que es la
-que fija el 01-12-2026. Un modelo alimentado con ese contexto respondería "60
-días" con total confianza: el corpus inducía la alucinación. Excluidas, el
-artículo correcto pasó del **puesto 9 al 1**.
-
-**Palabras partidas.** La BCN inserta su nota marginal en medio de una palabra
-(`Ar<span>...</span>tículo 1°`), y unir los nodos de texto con un espacio
-producía *"Ar tículo 1°"*, *"Artícul o 30"*, *"formación re lacionada"*.
-Afectaba a **30 de 99 artículos**, justo el encabezado que necesitan las
-consultas por número de artículo.
-
-### 5.5 Anotaciones que conviene revisar
-
-Las 7 filas sobre entrada en vigencia citan `"Artículo segundo / disposición de
-vigencia"`, pero el Artículo segundo de la 21.719 trata de **suprimir un
-literal de la Ley 20.285**. La vigencia la fija el **Artículo primero
-transitorio**. La etiqueta se dejó intacta porque es anotación del equipo; el
-artículo correcto sí está en el corpus y el recuperador ahora lo encuentra
-primero.
+Los errores detectados por auditoría humana (p. ej., desfase de incisos en
+Arts. 11 y 12, etiqueta invertida en ID 82 y RUT de persona jurídica en ID 85)
+se documentarán en la sección *Data* del paper ACL como respaldo metodológico.
 
 ---
 
 ## 6. Lo que falta
 
-En orden de dependencia.
+En orden estricto de ejecución:
 
-### 6.1 Instalar Ollama y descargar los modelos — bloqueante
-
-```bash
-brew install ollama && ollama serve
-```
-
-```bash
-for m in llama3.2:3b qwen2.5:3b gemma3:4b phi3.5:3.8b granite3.1-moe:3b llama3.2:1b qwen2.5:7b; do ollama pull $m; done
-```
-
-Unos 20 GB en disco. Con 16 GB de RAM, los modelos de la banda caben de sobra
-uno a la vez; el de 7B también. `src/rag/generar.py` ya informa qué falta por
-descargar.
-
-### 6.2 Arnés de evaluación multi-modelo
-
-Recorrer *modelos × preguntas × top_k*, guardando por cada respuesta: el texto
-bruto, los campos parseados, los veredictos de los verificadores y el coste
-(latencia, tokens/s, memoria). Debe poder reanudarse: son 7 modelos × 200
-preguntas × 3 valores de `top_k` = 4.200 generaciones.
-
-Conviene escribirlo **verificando contra salidas reales**: los modelos de 3B
-rompen el formato de maneras que no se pueden anticipar sin verlas.
-
-### 6.3 Barrido de `top_k`
-
-`GEN_TOP_K_BARRIDO = [3, 5, 10]` ya está en la configuración. Produce el
-resultado que pide el desafío de hardware: la curva de calidad contra contexto
-inyectado, y dónde cada tamaño de modelo deja de aprovechar más contexto. Es
-plausible que los modelos pequeños **empeoren** con `top_k = 10` por dilución
-de atención, lo que sería un hallazgo propio.
-
-### 6.4 Métrica de razonamiento (tarea 2)
-
-La tarea 1 (recuperar artículos) se mide con la precisión de citas, que ya
-existe. La tarea 2 (razonar sobre la norma) no tiene métrica todavía.
-
-El dataset trae `veredicto` para las 500 preguntas prácticas, que es la
-conclusión correcta ("Es ilegal; el dato sindical no puede cederse a
-marketing"). Comparar el veredicto del modelo contra ese campo requiere
-decidir cómo: coincidencia de polaridad (¿lícito o ilícito?) es automática y
-robusta; la equivalencia semántica completa necesitaría un juez.
-
-**Recomendación:** empezar por la polaridad, que cubre la pregunta central de
-una consulta práctica y es reproducible.
-
-### 6.5 Análisis y redacción
-
-Tabla comparativa, curvas de tamaño contra calidad y contra coste, análisis de
-rechazos por modelo, y el catálogo de casos donde los modelos pequeños fallan.
-Lo último es lo que da sustancia al informe: no "el modelo X saca 0.62", sino
-*qué tipo de error comete un 3B que un 7B no comete*.
+1. **Cerrar auditoría manual y congelar el dataset:** Completar Bloques 1, 2 y
+   4, aplicar las correcciones acordadas en la planilla de 132 filas, llenar la
+   tabla consolidada de auditoría y guardar
+   `data/annotations/dataset_eval_ley_21719_132_auditado.xlsx`.
+2. **Congelar recuperadores y precalcular pasajes:** Ejecutar
+   `load_annotations`, `comparar_retrievers` (sobre `dataset_132.jsonl`) y
+   `precalcular_pasajes`.
+3. **Ejecutar la corrida definitiva en una sola máquina con GPU:** Descargar
+   los 7 modelos en Ollama, correr una prueba piloto rápida (`--limite 10`) para
+   verificar `done_reason` y calibrar `PATRONES_RECHAZO` si hace falta, y luego
+   lanzar el barrido completo (`7 × 3 × 132 = 2.772` generaciones) con
+   `src/eval/eval_models.py`.
+4. **Generar tablas, gráficos y *Error Analysis*:** Correr
+   `src/eval/analizar_resultados.py`, inspeccionar `error_analysis.md` y elegir
+   los 4–5 ejemplos cualitativos clave para el informe.
+5. **Redactar el paper ACL y preparar la presentación oral:** Escribir en
+   Overleaf (plantilla oficial ACL: 4 u 8 páginas + apéndice, incluyendo
+   *Limitations*, *Ethics Statement* y ~5–6 referencias de *ACL Anthology*) y
+   armar las diapositivas del Milestone 2.
 
 ---
 
 ## 7. Riesgos abiertos
 
-| Riesgo | Mitigación |
+| Riesgo | Mitigación implementada / planificada |
 |---|---|
-| **El recuperador es el techo.** Artículo@5 = 0.71 significa que en 29% de los casos ningún modelo puede acertar | Reportar las métricas condicionadas a que la evidencia esté en el contexto, además de las absolutas. Separa el fallo del generador del fallo del recuperador |
-| **Solo 46 de 93 artículos** tienen preguntas: la mitad de la ley nunca se consulta | Es una limitación del dataset. Declararla en el informe |
-| **6 casos de rechazo esperado** (§5.3) | Ampliar el dataset |
-| Los modelos de 3B pueden incumplir el formato en masa | La tasa de cumplimiento es un resultado, no un obstáculo. Con un *fallback* que evalúa la prosa cuando el parseo falla, ya implementado |
-| 4.200 generaciones en un Mac pueden tardar horas | Arnés reanudable y corridas por modelo |
+| **Techo del recuperador** (`Artículo@5 ≈ 0.71`) | `analizar_resultados.py` reporta métricas absolutas y **condicionadas** a `articulo_en_contexto == True`, además de `abstencion_sin_art` |
+| **Cobertura parcial de la ley** (no todos los 93 artículos tienen preguntas) | Declarar explícitamente en la sección *Limitations* del paper ACL |
+| **Hardware dispar entre integrantes** | Ejecutar toda la corrida definitiva de los 7 modelos en **una sola máquina con GPU** para mantener comparables latencias y `tokens/s` |
+| **Incumplimiento de formato o cortes en 1B–3B** | Parseo tolerante a Markdown (`formato_ok` vs. `formato_estricto_ok`), *fallback* sobre prosa bruta y monitoreo explícito de `done_reason == "length"` |
+| **Interrupciones durante las 2.772 generaciones** | Arnés reanudable por modelo con `flush()` por pregunta y reintento automático de filas con `error` |
 
 ---
 
-## 8. Cómo correr lo que hay
+## 8. Cómo correr el pipeline definitivo
 
 ```bash
+# Entorno
 uv sync && uv run python -m spacy download es_core_news_sm
 ```
 
-Reconstruir el corpus desde los JSON crudos de la BCN:
-
 ```bash
+# 1. Corpus legal (93 artículos vigentes)
 uv run python -m src.ingest.parse_bcn data/raw/ley19628_2026_partes.json --etiqueta "19.628" --transitorias-caducas
-```
-
-```bash
 uv run python -m src.ingest.parse_bcn data/raw/norma_1209272.json --etiqueta "21.719" --prefijo "l21719_" --excluir "10527466,10527465,10527478,10527479" --append
-```
 
-Reparar, anclar y partir el dataset:
+# 2. Ingesta del benchmark auditado de 132 preguntas
+uv run python -m src.ingest.load_annotations data/annotations/dataset_eval_ley_21719_132_auditado.xlsx --salida data/processed/dataset_132.jsonl
 
-```bash
-uv run python -m src.ingest.load_annotations && uv run python -m src.ingest.split_dataset
-```
+# 3. Comparación de recuperadores congelada sobre las 132 preguntas
+uv run python -m src.eval.comparar_retrievers --entrada data/processed/dataset_132.jsonl --salida results/comparacion_retrievers_132.json
 
-Evaluar la capa de recuperación:
+# 4. Precalculado de pasajes bge-m3 en disco (libera VRAM antes de Ollama)
+uv run python -m src.rag.precalcular_pasajes
 
-```bash
-uv run python -m src.eval.eval_retrieval --particion test
-```
-
-Reproducir la comparación de recuperadores (descarga ~4 GB de modelos):
-
-```bash
-uv run python -m src.eval.comparar_retrievers
-```
-
-Comprobar qué modelos faltan en Ollama:
-
-```bash
+# 5. Comprobar Ollama y modelos instalados
 uv run python -m src.rag.generar
+
+# 6. Corrida multi-modelo reanudable (7 modelos x top_k [3, 5, 10] x 132 preguntas)
+uv run python -m src.eval.eval_models
+
+# 7. Tablas ACL (CSV + Markdown) y catálogo de Error Analysis
+uv run python -m src.eval.analizar_resultados
 ```
 
 ---
 
 ## 9. Mapa del código
 
-| Módulo | Líneas | Qué hace |
-|---|---|---|
-| `src/ingest/load_annotations.py` | 495 | Repara las filas desplazadas, normaliza referencias y ancla la evidencia con offsets |
-| `src/ingest/parse_bcn.py` | 405 | Aplana el árbol de partes de LeyChile a un corpus de artículos |
-| `src/eval/verificadores.py` | 248 | Cifras no fundamentadas, confusión modal, clasificación de negativas |
-| `src/rag/generar.py` | 247 | Prompt, llamada a Ollama, medición de coste |
-| `src/rag/encoder.py` | 223 | Codificador: pooling configurable y atención por token |
-| `src/eval/comparar_retrievers.py` | 219 | Elección de la capa fija; incluye BM25 propio |
-| `src/eval/eval_retrieval.py` | 183 | Recall@k, nDCG@k, Acierto@k, Artículo@k |
-| `src/ingest/split_dataset.py` | 165 | Particiones por núcleo de pregunta |
-| `src/rag/index.py` | 113 | Troceado del corpus y decisión de positivos |
-| `src/rag/recuperador.py` | 106 | Capa fija con caché de embeddings |
-| `src/common/chunking.py` | 87 | Ventanas con offsets de carácter |
-| `src/common/device.py` | 53 | CUDA → MPS → CPU |
-| `src/common/io.py` | 53 | Lectura y escritura JSONL |
+| Módulo | Qué hace |
+|---|---|
+| `config.py` | Rutas, capa fija `bge-m3`, pool de 7 modelos Ollama e hiperparámetros |
+| `src/common/io.py` | Lectura y escritura JSONL UTF-8, deduplicación ordenada |
+| `src/common/device.py` | Selección automática de hardware (`CUDA → MPS → CPU`) |
+| `src/common/chunking.py` | Ventanas de palabras con offsets exactos de carácter |
+| `src/ingest/parse_bcn.py` | Aplana el árbol HTML de LeyChile a corpus de artículos vigentes |
+| `src/ingest/load_annotations.py` | Repara filas desplazadas, normaliza referencias (cifras y palabras) y ancla evidencia |
+| `src/ingest/split_dataset.py` | Particiones por núcleo de pregunta sin fuga (usado en el dataset inicial de 1.000) |
+| `src/rag/encoder.py` | Codificador denso con *pooling* configurable (`cls`/`media`) y atención |
+| `src/rag/index.py` | Troceado del corpus (329 pasajes) y determinación de pasajes positivos |
+| `src/rag/recuperador.py` | Capa fija `bge-m3` con caché en CPU y búsqueda en lote |
+| `src/rag/precalcular_pasajes.py` | Precalcula Top-10 en disco y banderas de evidencia en contexto |
+| `src/rag/generar.py` | Prompt jurídico, cliente Ollama (`Session`), parseo tolerante y telemetría |
+| `src/eval/eval_retrieval.py` | Evaluación de un recuperador (`Recall@k`, `nDCG@k`, `Acierto@k`, `Artículo@k`, `MRR`) |
+| `src/eval/comparar_retrievers.py` | Comparativa de 6 recuperadores (BM25 propio + 5 densos) con limpieza de VRAM |
+| `src/eval/verificadores.py` | Verificadores deterministas: citas, cifras, modales, rechazos y polaridad jurídica |
+| `src/eval/eval_models.py` | Arnés multi-modelo CLI reanudable sobre pasajes precalculados |
+| `src/eval/analizar_resultados.py` | Tablas CSV/Markdown absolutas y condicionadas + catálogo de *Error Analysis* |
