@@ -11,8 +11,10 @@ consultas reutilizan terminologia literal de la norma ("datos sensibles",
 
 Uso:
     python -m src.eval.comparar_retrievers
+    python -m src.eval.comparar_retrievers --entrada data/processed/dataset_132.jsonl --salida results/comparacion_retrievers_132.json
 """
-
+import argparse
+import gc
 import json
 import math
 import re
@@ -149,14 +151,40 @@ def metricas(rankings: torch.Tensor, evaluables: list[dict], chunks: list[dict])
             )
             acum[f"ndcg@{k}"] += ndcg_en_k(ranking, positivos, k)
 
+    if n == 0:
+        raise ValueError("Ninguna pregunta evaluable con positivos en el corpus.")
+
     return {"n": n, "mrr": round(mrr / n, 4), **{k: round(v / n, 4) for k, v in acum.items()}}
 
 
 def main() -> None:
     """Punto de entrada: evalua cada candidato y ordena por Articulo@5."""
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument(
+        "--entrada",
+        type=Path,
+        default=PROCESSED_DIR / "split_test.jsonl",
+        help="Dataset JSONL sobre el que comparar recuperadores",
+    )
+    ap.add_argument(
+        "--salida",
+        type=Path,
+        default=RESULTS_DIR / "comparacion_retrievers.json",
+        help="Archivo JSON donde guardar la tabla comparativa",
+    )
+    ap.add_argument(
+        "--candidatos",
+        nargs="+",
+        default=None,
+        help="Subconjunto opcional de etiquetas a evaluar (p. ej. bm25 bge-m3)",
+    )
+    args = ap.parse_args()
+
+    filtro = set(args.candidatos) if args.candidatos else None
+
     chunks = construir_chunks()
-    registros = load_jsonl(PROCESSED_DIR / "split_test.jsonl")
-    evaluables = [r for r in registros if r["evidencia"]]
+    registros = load_jsonl(args.entrada)
+    evaluables = [r for r in registros if r.get("evidencia")]
 
     textos = [c["texto"] for c in chunks]
     preguntas = [r["pregunta"] for r in evaluables]
@@ -164,14 +192,17 @@ def main() -> None:
 
     resultados = []
 
-    bm25 = BM25(textos)
-    rank_bm25 = torch.stack(
-        [torch.topk(bm25.puntuar(q), k=k_max).indices for q in preguntas]
-    )
-    resultados.append({"etiqueta": "bm25", "params": "-", **metricas(rank_bm25, evaluables, chunks)})
-    print(f"  bm25 listo")
+    if filtro is None or "bm25" in filtro:
+        bm25 = BM25(textos)
+        rank_bm25 = torch.stack(
+            [torch.topk(bm25.puntuar(q), k=k_max).indices for q in preguntas]
+        )
+        resultados.append({"etiqueta": "bm25", "params": "-", **metricas(rank_bm25, evaluables, chunks)})
+        print("  bm25 listo")
 
     for cand in CANDIDATOS:
+        if filtro is not None and cand["etiqueta"] not in filtro:
+            continue
         try:
             cod = Codificador(
                 cand["modelo"],
@@ -195,12 +226,17 @@ def main() -> None:
             )
             print(f"  {cand['etiqueta']} listo")
             del cod
+            # Liberar VRAM entre candidatos densos en GPUs (Util para casos con GPU de 8 GB o menos)
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
         except Exception as e:  # noqa: BLE001
             print(f"  {cand['etiqueta']} FALLO: {type(e).__name__}: {e}")
 
     resultados.sort(key=lambda r: -r["articulo@5"])
 
-    print(f"\n{'='*86}")
+    print(f"\nEntrada: {args.entrada} ({len(evaluables)} evaluables)")
+    print(f"{'='*86}")
     print(f"{'candidato':<20}{'params':>8}{'Acierto@5':>11}{'Art@1':>8}{'Art@5':>8}{'Art@10':>9}{'nDCG@10':>10}{'MRR':>9}")
     print("=" * 86)
     for r in resultados:
@@ -210,9 +246,9 @@ def main() -> None:
             f"{r['ndcg@10']:>10.4f}{r['mrr']:>9.4f}"
         )
 
-    destino = RESULTS_DIR / "comparacion_retrievers.json"
-    destino.write_text(json.dumps(resultados, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"\nGuardado en: {destino}")
+    args.salida.parent.mkdir(parents=True, exist_ok=True)
+    args.salida.write_text(json.dumps(resultados, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"\nGuardado en: {args.salida}")
 
 
 if __name__ == "__main__":

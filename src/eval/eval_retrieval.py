@@ -11,8 +11,8 @@ dominio juridico:
   Recall@k estricto lo cuente como fallo.
 
 Uso:
-    python -m src.eval.eval_retrieval --pooling media
     python -m src.eval.eval_retrieval --pooling cls --particion test
+    python -m src.eval.eval_retrieval --entrada data/processed/dataset_132.jsonl
 """
 
 import argparse
@@ -66,35 +66,47 @@ def ndcg_en_k(ranking: list[int], positivos: set[int], k: int) -> float:
 
 
 def evaluar(
-    modelo: str, pooling: str, particion: str, sufijo: str = ""
+    modelo: str,
+    pooling: str,
+    particion: str = "test",
+    sufijo: str = "",
+    entrada: Path | None = None,
 ) -> dict:
-    """Evalua un retriever sobre una particion.
+    """Evalua un retriever sobre una particion o archivo JSONL arbitrario.
 
     Args:
         modelo: Nombre o ruta del modelo a evaluar.
         pooling: `media` o `cls`.
-        particion: `train`, `val` o `test`.
-        sufijo: Sufijo del archivo de particion.
+        particion: `train`, `val` o `test` (se ignora si se pasa `entrada`).
+        sufijo: Sufijo del archivo de particion (se ignora si se pasa `entrada`).
+        entrada: Ruta explicita a un JSONL de preguntas (p. ej. `dataset_132.jsonl`).
 
     Returns:
         dict: Metricas agregadas y metadatos de la corrida.
     """
     dispositivo = get_device()
     chunks = construir_chunks()
-    registros = load_jsonl(PROCESSED_DIR / f"split_{particion}{sufijo}.jsonl")
+
+    ruta_datos = (
+        entrada
+        if entrada is not None
+        else PROCESSED_DIR / f"split_{particion}{sufijo}.jsonl"
+    )
+    nombre_datos = entrada.stem if entrada is not None else particion
+    registros = load_jsonl(ruta_datos)
 
     # Solo tienen sentido las preguntas con evidencia localizable
-    evaluables = [r for r in registros if r["evidencia"]]
+    evaluables = [r for r in registros if r.get("evidencia")]
 
     codificador = Codificador(
         modelo, dispositivo, pooling=pooling, max_length=MAX_LENGTH
     )
 
     emb_chunks = codificador.codificar(
-        [c["texto"] for c in chunks], batch_size=64, progreso=True
+        [c["texto"] for c in chunks], batch_size=64, progreso=True, es_consulta=False
     )
     emb_queries = codificador.codificar(
-        [r["pregunta"] for r in evaluables], batch_size=64, progreso=True
+        [r["pregunta"] for r in evaluables], batch_size=64, progreso=True, es_consulta=True
     )
 
     scores = emb_queries @ emb_chunks.T
@@ -136,11 +148,14 @@ def evaluar(
             )
 
     n = len(evaluables) - sin_positivos
+    if n == 0:
+        raise ValueError(f"Ninguna pregunta evaluable en {ruta_datos}")
 
     return {
         "modelo": modelo,
         "pooling": pooling,
-        "particion": particion,
+        "particion": nombre_datos,
+        "entrada": str(ruta_datos),
         "n_preguntas": n,
         "n_descartadas": len(registros) - n,
         "n_chunks": len(chunks),
@@ -156,13 +171,30 @@ def main() -> None:
     ap.add_argument("--pooling", choices=["media", "cls"], default=RETRIEVER_POOLING)
     ap.add_argument("--particion", default="test")
     ap.add_argument("--sufijo", default="")
+    ap.add_argument(
+        "--entrada",
+        type=Path,
+        default=None,
+        help="Archivo JSONL directo (p. ej. data/processed/dataset_132.jsonl); reemplaza --particion",
+    )
     ap.add_argument("--etiqueta", default="", help="Nombre para el archivo de salida")
+    ap.add_argument(
+        "--salida",
+        type=Path,
+        default=None,
+        help="Ruta explicita de salida JSON (si se omite, se deriva de --etiqueta)",
+    )
     args = ap.parse_args()
 
-    res = evaluar(args.modelo, args.pooling, args.particion, args.sufijo)
+    res = evaluar(args.modelo, args.pooling, args.particion, args.sufijo, args.entrada)
 
-    etiqueta = args.etiqueta or f"{Path(args.modelo).name}_{args.pooling}_{args.particion}"
-    destino = RESULTS_DIR / f"retrieval_{etiqueta}.json"
+    if args.salida is not None:
+        destino = args.salida
+    else:
+        etiqueta = args.etiqueta or f"{Path(args.modelo).name}_{args.pooling}_{res['particion']}"
+        destino = RESULTS_DIR / f"retrieval_{etiqueta}.json"
+
+    destino.parent.mkdir(parents=True, exist_ok=True)
     destino.write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
 
     print(f"\n{'='*58}")
