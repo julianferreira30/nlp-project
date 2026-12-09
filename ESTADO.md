@@ -228,6 +228,56 @@ se documentarán en la sección *Data* del paper ACL como respaldo metodológico
 
 ---
 
+## Ejecución definitiva en GPU - Resumen resultados v1
+
+Los resultados agregados actuales permiten comparar los siete modelos sobre las
+132 preguntas y sus tres valores de recuperación (`k=3`, `k=5` y `k=10`).
+Debe considerarse que corresponden a una primera versión consolidada y no
+reemplazan todavía la corrida definitiva descrita en este documento.
+
+### Top 3 de mejores modelos
+
+| Puesto | Configuración | Evidencia principal |
+|---|---|---|
+| 1 | `qwen2.5:7b`, especialmente `k=3` y `k=5` | Mejor desempeño global. Con `k=3`, formato estricto del 100 %, precisión de citas del 100 % y cero truncamiento. Con `k=10`, polaridad del 73.58 %. Consume 4.8 GB y presenta mayor latencia. |
+| 2 | `llama3.2:3b`, especialmente `k=3` y `k=5` | Mejor equilibrio entre calidad y recursos. Con `k=3`, cobertura de citas del 82.61 %; con `k=5`, formato estricto del 82.58 % y cobertura del 74.41 %. Consume 2.6 GB. |
+| 3 | `qwen2.5:3b`, especialmente `k=3` | Formato estricto del 96.97 %, solo 0.76 % de truncamiento y polaridad entre 33.96 % y 41.51 % según `k`. Alternativa eficiente, con 2.2 GB de memoria. |
+
+Otras observaciones relevantes:
+
+- `phi3.5:3.8b` con `k=3` logra formato estricto del 89.39 % y cobertura de
+  citas del 78.69 %, pero tiende a rechazar consultas legítimas o a declarar
+  información insuficiente con más frecuencia.
+- `qwen2.5:7b` con `k=10` alcanza 99.24 % de formato estricto, 73.58 % de
+  polaridad y 0 % de truncamiento, pero requiere mayor memoria y latencia.
+- La calidad tiende a disminuir al aumentar `k` en varios modelos de 3B–4B:
+  aparecen más contexto, pero también mayor truncamiento y menor formato o
+  cobertura, por ejemplo en Granite y Phi.
+
+### Top 3 de peores resultados
+
+| Puesto | Configuración | Motivo principal |
+|---|---|---|
+| 1 | `llama3.2:1b` | Es la peor ancla: formato estricto entre 0 % y 0.76 %, citas prácticamente inexistentes y polaridad baja. Su única ventaja es baja memoria (1.5 GB) y alta velocidad. |
+| 2 | `granite3.1-moe:3b`, especialmente `k=10` | Formato estricto de solo 27.27 %, truncamiento del 46.97 % y cobertura de citas de 9.32 %. La degradación crece claramente con más contexto. |
+| 3 | `phi3.5:3.8b` con `k=10` | Conservadurismo excesivo: rechaza información insuficiente en el 51.52 % de los casos y obtiene solo 6.98 % de polaridad en esa configuración. |
+
+### Lectura para el proyecto
+
+- **Mejor calidad global:** `qwen2.5:7b`.
+- **Mejor equilibrio calidad-recursos:** `llama3.2:3b`.
+- **Mejor modelo pequeño:** `qwen2.5:3b`.
+- **Ancla inferior que confirma degradación:** `llama3.2:1b`.
+- Para un posible despliegue local, el compromiso preliminar más razonable está
+  en `qwen2.5:3b` o `llama3.2:3b` con `k=3` o `k=5`, antes de decidir si el
+  coste adicional de 7B justifica su mejora.
+
+Estas conclusiones deben mantenerse separadas de los resultados definitivos
+hasta aplicar las correcciones pendientes de auditoría humana y ejecutar el
+barrido completo en una única máquina con GPU.
+
+---
+
 ## 6. Lo que falta
 
 En orden estricto de ejecución:
