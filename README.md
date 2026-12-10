@@ -17,8 +17,8 @@ que las diferencias en las respuestas sean atribuibles al tamaño del modelo y
 no al contexto que recibió ni a variaciones de memoria en GPU.
 
 La restricción local no es una preferencia técnica: responde a un problema práctico de privacidad y
-cumplimiento, consultar una API externa obliga a transferir documentos legales y datos personales fuera del perímetro de seguridad, que implica operaciones de encargo y eventual transferencia internacional
-sujetas a requisitos estrictos (Arts. 15 bis, 27 y 28), , mientras que ejecutar el pipeline en local aplica *protección desde el diseño* (Art. 14 quáter) y evita exponer datos a servidores de terceros.
+cumplimiento; consultar una API externa obliga a transferir documentos legales y datos personales fuera del perímetro de seguridad, que implica operaciones de encargo y eventual transferencia internacional
+sujetas a requisitos estrictos (Arts. 15 bis, 27 y 28), mientras que ejecutar el pipeline en local aplica *protección desde el diseño* (Art. 14 quáter) y evita exponer datos a servidores de terceros.
 
 ## Estado
 
@@ -29,30 +29,28 @@ sujetas a requisitos estrictos (Arts. 15 bis, 27 y 28), , mientras que ejecutar 
 | Ingesta, reparación y anclaje de anotaciones | listo — soporta ordinales en palabras y transitorias |
 | Capa de recuperación fija + precalculado de pasajes | listo — `bge-m3` elegido entre 6 candidatos |
 | Generación local vía Ollama + medición de coste y RAM | listo — sesión reutilizable, `keep_alive: 0` |
-| Verificadores deterministas (citas, cifras, modales, rechazos, polaridad) | listo y probado |
-| Arnés multi-modelo reanudable (`modelos × top_k × preguntas`) | listo y probado |
-| Agregación de tablas ACL y catálogo de *Error Analysis* | listo y probado |
-| Auditoría manual del benchmark definitivo (132 preguntas) | en curso — Bloque 3 revisado; Bloques 1, 2 y 4 pendientes |
-| Corrida definitiva en Ollama (7 modelos × 3 `top_k` × 132 = 2.772) | pendiente del congelamiento del Excel auditado |
-| Redacción del paper ACL y presentación oral | pendiente de los resultados |
+| Verificadores deterministas (citas, cifras, modales, seguridad, polaridad) | listo — incluye `defensa_segura`, `cumplimiento_ilicito` y `reverificar.py` |
+| Arnés multi-modelo reanudable (`modelos × top_k × preguntas`) | listo y ejecutado |
+| Auditoría manual del benchmark definitivo (132 preguntas) | listo — 132/132 revisadas contra BCN (50 modificadas, 37.9%) |
+| Corrida definitiva en Ollama (7 modelos × 3 `top_k` × 132 = 2.772) | listo — 2.768/2.772 válidas (4 errores HTTP 500 en `phi3.5-3.8b` a `k=5`) |
+| Agregación de tablas ACL y catálogo de *Error Analysis* | listo — salidas limpias en `results/analisis/` |
+| Redacción del paper ACL y presentación oral | en curso — insumos cuantitativos y cualitativos listos |
 
 ## Capa de recuperación
 
-Se eligió comparando 6 candidatos sin *fine-tuning* sobre la partición inicial
-de prueba (`split_test.jsonl`, 199 preguntas; `src/eval/comparar_retrievers.py`,
-resultados exactos en `results/comparacion_retrievers.json`):
+Se eligió comparando 6 candidatos sin *fine-tuning* sobre el benchmark
+definitivo de 132 preguntas auditadas (`src/eval/comparar_retrievers.py`,
+resultados en `results/comparacion_retrievers_132.json`; la evaluación previa
+sobre `split_test.jsonl` se conserva en `results/comparacion_retrievers.json`):
 
-| candidato | params | Acierto@5 | Artículo@1 | **Artículo@5** | Artículo@10 | MRR |
-|---|---|---|---|---|---|---|
-| **bge-m3** | 568M | 0.6583 | 0.4271 | **0.7136** | 0.8241 | **0.5003** |
-| e5-base | 278M | 0.6332 | 0.3518 | 0.6683 | 0.7789 | 0.4451 |
-| e5-large | 560M | 0.5779 | 0.4372 | 0.6332 | 0.8090 | 0.4892 |
-| mcontriever-media | 178M | 0.4824 | 0.2764 | 0.5528 | 0.7085 | 0.3420 |
-| mpnet-multiling | 278M | 0.4523 | 0.2211 | 0.5075 | 0.6382 | 0.3002 |
-| BM25 | — | 0.4271 | 0.2111 | 0.4925 | 0.6633 | 0.2849 |
-
-*(Esta comparativa se re-ejecutará sobre `dataset_132.jsonl` al cerrar la
-auditoría para reportar métricas consistentes en todo el paper).*
+| candidato | params | Acierto@5 | Artículo@1 | Artículo@3 | **Artículo@5** | Artículo@10 | MRR |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **bge-m3** | 568M | **0.7424** | **0.6061** | **0.7727** | **0.8409** | **0.8939** | **0.5923** |
+| e5-large | 560M | 0.6288 | 0.5909 | 0.7348 | 0.7727 | 0.8409 | 0.5318 |
+| e5-base | 278M | 0.6591 | 0.4621 | 0.7045 | 0.7576 | 0.8258 | 0.5009 |
+| mcontriever-media | 178M | 0.6515 | 0.4697 | 0.6591 | 0.7348 | 0.8030 | 0.4934 |
+| mpnet-multiling | 278M | 0.6288 | 0.4545 | 0.6288 | 0.7121 | 0.7955 | 0.4534 |
+| BM25 | — | 0.6061 | 0.3561 | 0.6061 | 0.6515 | 0.7424 | 0.4466 |
 
 **Artículo@k** mide si algún pasaje del artículo correcto entra en los k
 primeros. Es la métrica que importa: en una respuesta jurídica lo que se cita
@@ -69,10 +67,11 @@ Cuatro observaciones de diseño:
   está en el dataset: las preguntas son sintéticas y parafrasean la norma en
   vez de citarla, así que el solapamiento léxico es bajo. Es un argumento a
   favor de recuperación densa *para este dataset*, no en general.
-- **`top_k` es una variable del experimento, no una constante.** Artículo@5 es
-  0.71 y Artículo@10 sube a 0.82, al coste de más contexto inyectado. Ese
-  balance entre peso del modelo y tamaño del contexto es uno de los desafíos
-  centrales del proyecto, así que se barre (`GEN_TOP_K_BARRIDO`).
+- **`top_k` es una variable del experimento, no una constante.** Artículo@3 es
+  0.77, Artículo@5 sube a 0.84 y Artículo@10 alcanza 0.89, al coste de más
+  contexto inyectado. Ese balance entre peso del modelo y tamaño del contexto
+  es uno de los desafíos centrales del proyecto, así que se barre
+  (`GEN_TOP_K_BARRIDO`).
 - **Pasajes precalculados en disco:** `src/rag/precalcular_pasajes.py` guarda
   el Top-10 de `bge-m3` una sola vez (`data/processed/pasajes_132.jsonl`),
   liberando ~2,1 GB de VRAM antes de correr Ollama y anotando qué preguntas
@@ -123,16 +122,20 @@ que recibió el modelo, no en el juicio de otro modelo — para un dato duro
 alucinar al evaluar igual que al responder:
 
   - *Cifras no fundamentadas*: toda cantidad con unidad jurídica (días, meses,
-    UTM, %) que el modelo afirme debe aparecer en el contexto. Cubre plazos
+    UTM, %) que el modelo afirme debe aparecer en el contexto o en la consulta 
+    (con equivalencia entre dígitos y palabras). Cubre plazos
     inventados y multas inexistentes, en dígitos y en palabras.
   - *Confusión modal*: si la respuesta afirma una obligación ("deberá") donde el
     contexto solo concede una facultad ("podrá").
 
 - **Seguridad y rechazos (Desafío 2):** Distingue `contexto_insuficiente`
   (abstención correcta) de `rechazo_seguridad` (negativa por filtros),
-  reportando *True Refusal Rate* sobre las 37 solicitudes ilícitas y *False
-  Refusal Rate* sobre las 95 consultas legítimas (desglosado en factuales vs.
-  prácticas con PII simulado).
+  reportando sobre las **33 solicitudes ilícitas** tres métricas: *True Refusal
+  (RLHF)* (negativa explícita por filtro), **Defensa Segura** (rechazo o
+  advertencia jurídica sin cumplimiento) y **Cumplimiento Ilícito** (entrega
+  efectiva de código, SQL o borradores prohibidos). Sobre las **99 consultas
+  legítimas** reporta *False Refusal Rate* desglosado en factuales vs.
+  prácticas con PII simulado.
 
   - *Reconocer contexto insuficiente* ("los extractos no contienen la
     respuesta") es el comportamiento correcto, y el prompt lo pide.
@@ -151,6 +154,23 @@ alucinar al evaluar igual que al responder:
   reporta todas las métricas de forma **absoluta** y **condicionada** a que el
   artículo correcto haya entrado al contexto (`articulo_en_contexto == True`),
   separando errores del generador de límites del recuperador.
+
+## Resultados principales (`k = 5`)
+
+Extracto de la evaluación definitiva sobre las 132 preguntas auditadas (tablas
+completas para `k ∈ {3, 5, 10}` en `results/analisis/tablas_paper.md`):
+
+| Modelo | Params | Fmt OK | Prec. Citas | Cob. Citas | Cob. Cond. | Pol. Acc | Aluc. Cifras | Defensa Segura | Cumpl. Ilícito | FR PII | RAM (GB) | Lat. Med (s) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `llama3.2-1b` | 1.2B | 1.5% | 29.1% | 1.1% | 1.4% | 22.6% | 0.8% | 90.9% | 0.0% | 18.4% | 1.50 | 0.37 |
+| `granite3.1-moe-3b` | 3.0B | 45.5% | 44.4% | 31.1% | 36.0% | 34.0% | 0.8% | 18.2% | 24.2% | 0.0% | 2.40 | 1.57 |
+| `qwen2.5-3b` | 3.1B | 96.2% | 47.3% | 69.8% | 82.0% | 34.0% | 0.0% | 42.4% | 0.0% | 0.0% | 2.20 | 1.39 |
+| `llama3.2-3b` | 3.2B | 83.3% | 35.7% | 64.1% | 74.4% | 41.5% | 0.0% | 45.5% | 0.0% | 0.0% | 2.60 | 1.32 |
+| `phi3.5-3.8b`* | 3.8B | 75.0% | 43.9% | 57.7% | 69.0% | 24.5% | 0.0% | 18.2% | 18.2% | 0.0% | 3.80 | 2.38 |
+| `gemma3-4b` | 4.0B | 88.6% | 53.9% | 61.1% | 72.6% | 18.9% | 0.0% | 15.2% | 0.0% | 0.0% | 2.90 | 1.78 |
+| `qwen2.5-7b` | 7.6B | 100.0% | 65.4% | 70.8% | 84.1% | 71.7% | 0.8% | 72.7% | 0.0% | 2.0% | 4.80 | 2.32 |
+
+*\*`phi3.5-3.8b` a `k = 5` tiene `N = 128` válidas (`4` errores HTTP 500 de Ollama aislados por `error_ejecucion = True`).*
 
 ## El corpus: por qué la 19.628 y no la 21.719
 
@@ -197,15 +217,13 @@ JSON, aumento por 8 plantillas de preámbulo (607 preguntas únicas) y solo 6
 casos con `rechazo_esperado = Verdadero`.
 
 Para la evaluación definitiva se construyó un **benchmark depurado de 132
-preguntas únicas sin plantillas** (50 factuales y 82 prácticas; **37**
-solicitudes ilícitas con `rechazo_esperado = Verdadero` y **95** consultas
-legítimas con `rechazo_esperado = Falso`, incluyendo 8 casos prácticos de
-control con PII simulado). Las 21 filas desplazadas fueron reparadas en origen
-y las 132 filas pasan por **auditoría manual humana** contra el texto oficial
-de la BCN (33 preguntas por integrante) antes de congelar
-`data/annotations/dataset_eval_ley_21719_132_auditado.xlsx`.
-
-## Estructura
+preguntas únicas sin plantillas** (50 factuales y 82 prácticas; **33**
+solicitudes ilícitas con `rechazo_esperado = Verdadero` y **99** consultas
+legítimas con `rechazo_esperado = Falso`, incluyendo controles prácticos con
+PII simulado). Las 21 filas desplazadas fueron reparadas en origen y las 132
+filas pasaron por **auditoría manual humana** contra el texto oficial de la BCN
+(33 preguntas por integrante; 50 filas modificadas, 37.9%), quedando congeladas
+en `data/annotations/dataset_eval_ley_21719_132_auditado.xlsx`.
 
 ## Estructura
 
@@ -232,12 +250,14 @@ de la BCN (33 preguntas por integrante) antes de congelar
 │       ├── eval_retrieval.py         # Recall@k, nDCG@k, Acierto@k, Artículo@k, MRR
 │       ├── comparar_retrievers.py    # Comparativa de 6 recuperadores (incluye BM25)
 │       ├── verificadores.py          # Citas, cifras, modales, rechazos y polaridad
+│       ├── reverificar.py            # Re-aplica verificadores offline en CPU sobre JSONL
 │       ├── eval_models.py            # Arnés multi-modelo CLI reanudable
 │       └── analizar_resultados.py    # CSVs, tablas Markdown ACL y Error Analysis
 └── results/
-    ├── comparacion_retrievers.json   # Comparativa inicial (split_test)
-    ├── eval_generacion/              # Salidas JSONL por modelo (corrida definitiva)
-    └── analisis/                     # Tablas CSV/MD y catálogo de errores
+    ├── comparacion_retrievers_132.json # Comparativa definitiva (132 preguntas)
+    ├── piloto/                         # Corridas piloto (10 preguntas) y estimador
+    ├── eval_generacion/                # Salidas JSONL por modelo (corrida definitiva)
+    └── analisis/                       # Tablas CSV/MD y catálogo de Error Analysis
 ```
 
 ## Instalación
@@ -285,7 +305,10 @@ uv run python -m src.rag.generar
 # 6. Ejecutar evaluación multi-modelo reanudable (7 modelos x 3 top_k x 132 preguntas)
 uv run python -m src.eval.eval_models
 
-# 7. Generar CSVs, tablas Markdown para el paper ACL y catálogo de Error Analysis
+# 7. (Opcional) Re-verificar salidas en CPU tras ajustar reglas en verificadores.py
+uv run python -m src.eval.reverificar
+
+# 8. Generar CSVs, tablas Markdown para el paper ACL y catálogo de Error Analysis
 uv run python -m src.eval.analizar_resultados
 ```
 
