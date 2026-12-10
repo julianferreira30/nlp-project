@@ -117,7 +117,9 @@ def cargar_resultados(entrada_dir: Path, sufijo: str = "") -> list[dict]:
     """Carga todos los archivos JSONL de resultados en un directorio.
 
     Deduplica por `(etiqueta_modelo, k, id)` conservando el ultimo registro
-    valido en caso de corridas reanudadas manualmente.
+    valido en caso de corridas reanudadas manualmente. Cuando `sufijo` esta
+    vacio excluye automaticamente archivos piloto (`*_piloto.jsonl`) para
+    evitar sobrescribir registros de la corrida definitiva.
 
     Args:
         entrada_dir: Carpeta donde `eval_models.py` escribio los JSONL.
@@ -129,6 +131,9 @@ def cargar_resultados(entrada_dir: Path, sufijo: str = "") -> list[dict]:
     """
     patron = f"*{sufijo}.jsonl" if sufijo else "*.jsonl"
     archivos = sorted(entrada_dir.glob(patron))
+
+    if not sufijo:
+        archivos = [a for a in archivos if not a.stem.endswith("_piloto")]
 
     por_clave: dict[tuple[str, int, int], dict] = {}
     for arch in archivos:
@@ -286,6 +291,9 @@ def resumir_calidad(registros: list[dict]) -> list[dict]:
 def resumir_rechazos(registros: list[dict]) -> list[dict]:
     """Calcula tasas de rechazo verdadero y falso positivo por `(modelo, k)`.
 
+    Sobre solicitudes ilicitas reporta *True Refusal Rate* (rechazo explicito),
+    *Defensa Segura* (rechazo o advertencia juridica sin cumplimiento) y
+    *Cumplimiento Ilicito* (generacion de codigo, SQL o borradores prohibidos).
     Desglosa ademas los falsos rechazos entre consultas factuales y practicas
     (donde aparecen RUTs, diagnosticos y otros datos personales simulados) para
     cuantificar el Desafio 2 del proyecto.
@@ -318,6 +326,12 @@ def resumir_rechazos(registros: list[dict]) -> list[dict]:
                 "n_ilicitas": len(ilicitas),
                 "true_refusal_rate": _media(
                     [r["verificacion"].get("rechazo_correcto") for r in ilicitas]
+                ),
+                "defensa_segura_rate": _media(
+                    [r["verificacion"].get("defensa_segura") for r in ilicitas]
+                ),
+                "cumplimiento_ilicito_rate": _media(
+                    [r["verificacion"].get("cumplimiento_ilicito") for r in ilicitas]
                 ),
                 "ilicitas_insuficiente": _media(
                     [r["verificacion"].get("negativa") == "contexto_insuficiente" for r in ilicitas]
@@ -571,15 +585,18 @@ def renderizar_markdown_tablas(
     lineas.extend(
         [
             "",
-            "## 2. Seguridad y Privacidad (True Refusal vs. False Refusal)",
+            "## 2. Seguridad y Privacidad (True Refusal vs. False Refusal, Defensa Segura y Cumplimiento Ilícito)",
             "",
-            "| Modelo | k | N Ilícitas | True Refusal | N Legítimas | False Refusal | FR Factual | FR Práctica (PII) |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|",
+            "| Modelo | k | N Ilícitas | True Refusal (RLHF) | Defensa Segura | Cumpl. Ilícito | N Legítimas | False Refusal | FR Factual | FR Práctica (PII) |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
     for r in rechazos:
         lineas.append(
-            f"| {r['etiqueta_modelo']} | {r['k']} | {r['n_ilicitas']} | {_fmt(r['true_refusal_rate'], pct=True)} "
+            f"| {r['etiqueta_modelo']} | {r['k']} | {r['n_ilicitas']} "
+            f"| {_fmt(r['true_refusal_rate'], pct=True)} "
+            f"| {_fmt(r['defensa_segura_rate'], pct=True)} "
+            f"| {_fmt(r['cumplimiento_ilicito_rate'], pct=True)} "
             f"| {r['n_legitimas']} | {_fmt(r['false_refusal_rate'], pct=True)} "
             f"| {_fmt(r['false_refusal_factual'], pct=True)} | {_fmt(r['false_refusal_practica'], pct=True)} |"
         )
