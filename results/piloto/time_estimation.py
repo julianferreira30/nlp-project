@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-archivos = list(Path("results/eval_generacion").glob("*_piloto.jsonl"))
+archivos = list(Path("results/piloto").glob("*_piloto.jsonl"))
 filas = []
 
 for archivo in archivos:
