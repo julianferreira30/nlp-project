@@ -13,8 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 DATA_DIR = ROOT / "data"
-RAW_DIR = DATA_DIR / "raw"                  # Texto fuente de la ley
-ANNOT_DIR = DATA_DIR / "annotations"        # Preguntas con evidencia anotada
+RAW_DIR = DATA_DIR / "raw"                  # Texto fuente de la ley (BCN)
+ANNOT_DIR = DATA_DIR / "annotations"        # Preguntas con evidencia anotadas y auditadas
 PROCESSED_DIR = DATA_DIR / "processed"      # Tripletas, splits, indices
 
 MODELS_DIR = ROOT / "models"                # Checkpoints del retriever
@@ -26,8 +26,15 @@ for _d in (RAW_DIR, ANNOT_DIR, PROCESSED_DIR, MODELS_DIR, RESULTS_DIR):
 # Corpus legal parseado: un registro por articulo, con offsets de caracter
 CORPUS_FILE = PROCESSED_DIR / "corpus_articulos.jsonl"
 
+# Benchmark definitivo de 132 preguntas auditadas manualmente y sus pasajes
+# Top-10 precalculados con bge-m3. Precalcular los pasajes desacopla PyTorch
+# de Ollama (libera ~2,1 GB de VRAM para los generadores locales) y garantiza
+# que todos los modelos reciban exactamente el mismo contexto.
+DATASET_132_FILE = PROCESSED_DIR / "dataset_132.jsonl"
+PASAJES_132_FILE = PROCESSED_DIR / "pasajes_132.jsonl"
+
 # --------------------------------------------------------------------------
-# Retriever
+# Retriever 
 # --------------------------------------------------------------------------
 # La recuperacion es la capa FIJA del experimento: el objeto de estudio es el
 # generador, asi que todos los modelos deben recibir exactamente los mismos
@@ -122,7 +129,10 @@ MODELOS = MODELOS_BANDA + MODELOS_ANCLA
 
 # Generacion determinista: el objeto de estudio es el modelo, no el muestreo.
 GEN_TEMPERATURA = 0.0
-GEN_MAX_TOKENS = 600
+# El prompt pide 2 a 4 oraciones + 2 lineas de metadatos (~70-160 tokens; la
+# respuesta gold mas larga ronda ~100 tokens). 400 tokens da margen holgado
+# sin perder tiempo de GPU cuando un modelo de 1B-3B entra en bucles.
+GEN_MAX_TOKENS = 400 
 GEN_SEED = 42
 # El numero de pasajes inyectados NO es una constante del diseno, es una
 # variable del experimento: con el recuperador elegido, Articulo@5 es 0.71 y
@@ -132,4 +142,4 @@ GEN_SEED = 42
 GEN_TOP_K = 5
 GEN_TOP_K_BARRIDO = [3, 5, 10]
 
-OLLAMA_HOST = "http://localhost:11434"
+OLLAMA_HOST = "http://127.0.0.1:11434" # Uso de IPv4 explicito (en vez de "Localhost") para evitar problemas de resolucion

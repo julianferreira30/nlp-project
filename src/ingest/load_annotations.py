@@ -51,6 +51,23 @@ TOP_CANDIDATOS = 8
 
 ORDINALES = "bis|ter|qu[aá]ter|qu[ií]nquies|sexies|septies|octies|nonies|decies"
 
+# La Ley 21.719 numera sus articulos propios y transitorios con ordinales en
+# palabras ("Artículo primero transitorio", "Artículo segundo").
+ORDINALES_PALABRA = (
+    "primero|segundo|tercero|cuarto|quinto|sexto|s[eé]ptimo|octavo|noveno|"
+    "d[eé]cimo|und[eé]cimo|duod[eé]cimo"
+)
+NUM_A_PALABRA = {
+    "1": "primero",
+    "2": "segundo",
+    "3": "tercero",
+    "4": "cuarto",
+    "5": "quinto",
+    "6": "sexto",
+    "7": "septimo",
+    "8": "octavo",
+}
+
 # Una referencia puede enumerar varios articulos sin repetir la palabra:
 # "Artículos 3°, letras f) y h), 14 quáter y 14 quinquies". Se exige que el
 # texto mencione "articulo" al menos una vez y luego se recogen todos los
@@ -58,7 +75,20 @@ ORDINALES = "bis|ter|qu[aá]ter|qu[ií]nquies|sexies|septies|octies|nonies|decie
 # Acepta la palabra completa y la abreviatura: las citas dentro de las
 # respuestas usan "Art. 2 g" o "Arts. 17 y 18".
 RE_MENCION = re.compile(r"\bart(?:[íi]culos?\b|s?\.)", re.I)
-RE_NUMERO = re.compile(rf"(\d+)\s*°?\s*({ORDINALES})?", re.I)
+# Acepta tanto el simbolo de grado (°) como el indicador ordinal (º) que usa la BCN
+RE_NUMERO = re.compile(rf"(\d+)\s*[°º]?\s*({ORDINALES})?", re.I)
+
+# Para ordinales en palabras se exige que "artículo/art." aparezca justo antes,
+# evitando falsos positivos como "inciso segundo" o "inciso tercero".
+RE_ART_PALABRA = re.compile(
+    rf"\bart(?:[íi]culos?|s?\.)\s+({ORDINALES_PALABRA})\s*(transitorio)?\b",
+    re.I,
+)
+# Variante numerica que suelen usar los LLMs al citar transitorias ("Art. 1° transitorio")
+RE_ART_NUM_TRANS = re.compile(
+    r"\bart(?:[íi]culos?|s?\.)\s*(\d+)\s*[°º]?\s*transitorio\b",
+    re.I,
+)
 
 # Ruido con digitos que no designa articulos de esta ley: "N° 4" (numerales de
 # la Constitucion), "ley 21.719", "20.000 UTM".
@@ -207,6 +237,12 @@ def reparar_fila(celdas: list[str]) -> tuple[dict, int]:
 def extraer_articulos(referencia: str | None, validos: set[str]) -> list[str]:
     """Convierte una referencia normativa en identificadores del corpus.
 
+    Reconoce tanto los articulos numericos de la Ley 19.628 consolidada
+    (`"Artículos 8° ter y 11"` -> `["art_8_ter", "art_11"]`) como los
+    articulos propios y transitorios de la Ley 21.719 escritos con ordinales
+    en palabras o cifra (`"Artículo primero transitorio"` o
+    `"Artículo 1° transitorio"` -> `["l21719_art_primero_transitorio"]`).
+
     Args:
         referencia: Texto tal como aparece en el dataset, p. ej.
             `"Artículos 8° ter y 11"`.
@@ -220,15 +256,47 @@ def extraer_articulos(referencia: str | None, validos: set[str]) -> list[str]:
         return []
 
     limpio = RE_RUIDO.sub(" ", referencia)
+    # Busca articulos en formato numerico con ordinales
+    hallazgos: list[tuple[int, str]] = []
 
-    encontrados = []
-    for num, sufijo in RE_NUMERO.findall(limpio):
+    # 1) Articulos propios y transitorios de la Ley 21.719 con ordinal en palabra
+    for m in RE_ART_PALABRA.finditer(limpio):
+        ord_pal, trans = m.group(1), m.group(2)
+        partes = ["l21719", "art", quitar_tildes(ord_pal.lower())]
+        if trans:
+            partes.append("transitorio")
+        art_id = "_".join(partes)
+        if art_id in validos:
+            hallazgos.append((m.start(), art_id))
+
+    # 2) Variante numerica de transitorios ("Artículo 1° transitorio").
+    #    Se reemplaza por espacios de igual longitud para preservar posiciones
+    #    y evitar que el paso 3 vuelva a capturar ese digito como "art_1".
+    def _consumir_num_trans(m: re.Match) -> str:
+        pal = NUM_A_PALABRA.get(m.group(1))
+        if pal:
+            art_id = f"l21719_art_{pal}_transitorio"
+            if art_id in validos:
+                hallazgos.append((m.start(), art_id))
+        return " " * len(m.group(0))
+
+    limpio = RE_ART_NUM_TRANS.sub(_consumir_num_trans, limpio)
+
+    # 3) Articulos numericos de la Ley 19.628 consolidada
+    for m in RE_NUMERO.finditer(limpio):
+        num, sufijo = m.group(1), m.group(2)
         partes = ["art", num]
         if sufijo:
             partes.append(quitar_tildes(sufijo.lower()))
         art_id = "_".join(partes)
+        if art_id in validos:
+            hallazgos.append((m.start(), art_id))
 
-        if art_id in validos and art_id not in encontrados:
+    # Ordenar por posicion original en el texto y deduplicar preservando orden
+    hallazgos.sort(key=lambda x: x[0])
+    encontrados: list[str] = []
+    for _, art_id in hallazgos:
+        if art_id not in encontrados:
             encontrados.append(art_id)
 
     return encontrados
@@ -390,7 +458,12 @@ def main() -> None:
     ap.add_argument("--salida", type=Path, default=PROCESSED_DIR / "dataset.jsonl")
     args = ap.parse_args()
 
-    corpus_list = [r for r in load_jsonl(CORPUS_FILE) if r["es_normativo"]]
+    # Mismo filtro que `src/rag/index.py`: excluye las transitorias agotadas de
+    # 1999 para no anclar evidencia ni validar citas contra articulos fuera del indice.
+    corpus_list = [
+        r for r in load_jsonl(CORPUS_FILE)
+        if r["es_normativo"] and r.get("vigente", True)
+    ]
     for r in corpus_list:
         r["_norm"], r["_mapa"] = normalizar(r["texto"])
         r["_palabras"] = set(r["_norm"].split())
